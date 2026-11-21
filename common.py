@@ -2370,7 +2370,9 @@ def _shm_source_flags(args):
 # drone.env SENSOR_ERRORS string. Each source gets a white 1-sigma (fresh every
 # packet), a random-walk bias intensity (unit/sqrt(s)) and the bias correlation
 # time (0 = pure random walk, > 0 = first-order Gauss-Markov with steady
-# 1-sigma rw*sqrt(tau/2)). Only Betaflight's GPS + baro fields are corrupted;
+# 1-sigma rw*sqrt(tau/2)). Only Betaflight's GPS, baro and IMU fields are
+# corrupted (a few-LSB IMU noise keeps a drone at rest passing HEAR_FC's
+# ImuLivenessMonitor, which needs the gyro AND acc to change);
 # ground truth (9020 telemetry, Gazebo, redis) stays exact. All 0 = off, and
 # no flag is emitted, so the bridge command is unchanged.
 SENSOR_NOISE_SOURCES = (
@@ -2380,6 +2382,8 @@ SENSOR_NOISE_SOURCES = (
     ("gps_vel_h", "GPS velocity, horizontal (E and N, each)", "m/s"),
     ("gps_vel_v", "GPS velocity, vertical", "m/s"),
     ("baro", "Barometric altitude", "m"),
+    ("imu_gyro", "IMU gyro (each body axis)", "deg/s"),
+    ("imu_acc", "IMU accelerometer (each body axis)", "m/s²"),
 )
 SENSOR_NOISE_FIELDS = ("noise", "rw", "rw_tau_s")   # key suffixes = flag suffixes
 SENSOR_BARO_DELAY_KEY = "baro_delay_ms"
