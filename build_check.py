@@ -75,6 +75,11 @@ def _newest(root: Path, patterns) -> tuple[float, Path | None]:
     best, best_path = 0.0, None
     for pat in patterns:
         for p in root.glob(pat):
+            # Unit tests (test_*.cpp) build their OWN executables, never the
+            # artifact: counting them made the artifact look stale forever
+            # (cmake had nothing to rebuild, so the mtime never caught up).
+            if p.name.startswith("test_"):
+                continue
             try:
                 m = p.stat().st_mtime
             except OSError:
