@@ -162,7 +162,7 @@ any new motion so Ctrl-C exits cleanly.
   `--tracker-narrow-*`. Clean tracker/thermal feeds spawn via shared
   `common.start_tracker_bridges()`. `compute_model_vars` gained per-camera enable
   flags + `tracker_wide_*` / `tracker_narrow_*` vars.
-- Targets: `common.TARGET_REFS` (shahed/stingjet);
+- Targets: `common.TARGET_REFS` (prop_plane/stingjet);
   `compute_world_vars(target_drone=)` emits `target_mesh_uri` /
   `target_model_uri` / `target_visual_pose` / `target_scale`. `--target-drone` on
   both launchers; WORLD_MAP marks drone-target worlds `"target_drone": True`
@@ -192,11 +192,11 @@ any new motion so Ctrl-C exits cleanly.
 ## Session Addendum (2026-06-23) — parameterised target scale (all targets)
 
 - `TARGET_REFS` entries gained `base_scale` (scale at which `bbox` was measured) +
-  `default_scale` (applied default; shahed 1.0, stingjet 0.1).
+  `default_scale` (applied default; prop_plane 1.0, stingjet 0.1).
   `compute_world_vars(target_scale=)` applies to **any** target: effective =
   override else `default_scale`; scales `target_bbox` by `scale/base_scale`; emits
   `target_model_name`. `render_vis_templates` also renders
-  `models/<target>/model.sdf.j2` (both shahed + stingjet) with `target_scale`.
+  `models/<target>/model.sdf.j2` (both prop_plane + stingjet) with `target_scale`.
   `--target-scale` on start.py + start_px4.py; both use the scaled
   `world_vars["target_bbox"]` for `--target-bbox`.
 
@@ -262,7 +262,7 @@ any new motion so Ctrl-C exits cleanly.
 - New `WORLD_ALIASES = {"balloon_test":"windy_target"}`; `parse_args` (both
   launchers) resolves the alias, then resolves the **effective target**:
   `force_target` > explicit `--target-drone` > `default_target` > DEFAULT. So
-  shake_test is always balloon, windy_target defaults to balloon, others shahed.
+  shake_test is always balloon, windy_target defaults to balloon, others prop_plane.
   `--target-drone` default is now `None`. shake_test also defaults the look-at
   balloon to x=8, alt=2 when unset.
 - The balloon (drift/harmonic) thread is unchanged — it now drives whatever
@@ -406,7 +406,7 @@ any new motion so Ctrl-C exits cleanly.
   * `<include>` worlds (`collision_test`) inherit `model.sdf`'s link pose
     (`-1.5708 0 0`) ⇒ **span on body X, length on body Y**.
   The stored value used the `<include>` order, so the proximity OBB was **X/Y
-  transposed in the 3 inline worlds** — for both shahed and stingjet (not just
+  transposed in the 3 inline worlds** — for both prop_plane and stingjet (not just
   stingjet). `moving_target` passes `--target-link geranium_link`, but that link
   has no `<pose>` in the inline worlds, so `link_rel_q` is identity and the test
   frame is still the model frame.
@@ -421,10 +421,10 @@ any new motion so Ctrl-C exits cleanly.
   `dims` is at scale 1.0, so half-extents are just `dims*scale/2` — no
   measured-at-this-scale bookkeeping. `target_radius` (balloon) now scales by
   `target_scale` directly (identical result; its base_scale was 1.0).
-- Values are now **exact** — the old shahed entry carried a silent ~10% pad.
+- Values are now **exact** — the old prop_plane entry carried a silent ~10% pad.
   Margin belongs to the user-facing `--hit-box-scale` (default **6.5**), which
   multiplies these, so the pad was both redundant and hid the true size.
-- Net effect (defaults): `moving_target`+shahed `0.792,1.047,0.186` →
+- Net effect (defaults): `moving_target`+prop_plane `0.792,1.047,0.186` →
   `0.9491,0.7182,0.16865`; `moving_target`+stingjet `0.94,0.54,0.16` →
   `0.53432,0.93963,0.161305`. `collision_test` ordering unchanged (was correct);
   balloon unchanged (sphere ⇒ isotropic, order-independent).
@@ -706,11 +706,11 @@ any new motion so Ctrl-C exits cleanly.
   imports the same module by path for its Initialize dialog. Add a new
   compiled artifact to `CHECKS` when you add one.
 
-## Session Addendum (2026-10-05) — Shahed default scale 1.0 → 1.8
+## Session Addendum (2026-10-05) — Prop-plane default scale 1.0 → 1.8
 
-- `TARGET_REFS["shahed"]["default_scale"]` = **1.8** (mirrored in leaf-sim-ui
+- `TARGET_REFS["prop_plane"]["default_scale"]` = **1.8** (mirrored in leaf-sim-ui
   `TARGET_DEFAULT_SCALES` + `_COMMON_WORLD_DEFAULTS`): the raw mesh is ~54% of
-  a real Shahed-136 (1.90 × 1.44 × 0.34 m at 1.0 vs 3.5 × 2.5 × 0.55 m); 1.8
+  the full-size airframe (1.90 × 1.44 × 0.34 m at 1.0 vs 3.5 × 2.5 × 0.55 m); 1.8
   gives 3.42 × 2.59 × 0.61 m. Defaults only — a world's SAVED target_scale
   still wins. StingJet stays 0.1 (≈0.18 matches a 2.3 × 2.9 m airframe's
   planform; its MQ-9 proportions can't match all three dims at once).

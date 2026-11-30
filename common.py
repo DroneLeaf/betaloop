@@ -120,13 +120,13 @@ DRONE_REFS = {
 #                 `target_bbox_extents()`. Keep these exact: the user-facing
 #                 `--hit-box-scale` (default 6.5) supplies the trigger margin.
 TARGET_REFS = {
-    "shahed": {
-        "label": "Shahed",
-        "mesh_uri": "model://shahed_drone/meshes/shahed.glb",
-        "model_uri": "model://shahed_drone",
+    "prop_plane": {
+        "label": "Prop plane",
+        "mesh_uri": "model://prop_plane/meshes/prop_plane.glb",
+        "model_uri": "model://prop_plane",
         "visual_pose": "0 0 0 1.57079 0 1.5708",
         "dims": (1.8982, 1.4364, 0.3373),
-        # 1.8 ≈ a real Shahed-136 (3.5 m long, 2.5 m span, 0.55 m thick):
+        # 1.8 ≈ the full-size airframe (3.5 m long, 2.5 m span, 0.55 m thick):
         # the raw mesh is ~54% scale (1.9 × 1.44 × 0.34 m at 1.0).
         "default_scale": 1.8,
     },
@@ -174,7 +174,7 @@ TARGET_REFS = {
         "default_scale": 1.0,
     },
 }
-DEFAULT_TARGET_DRONE = "shahed"
+DEFAULT_TARGET_DRONE = "prop_plane"
 
 # Worlds that <include> model://<target> instead of inlining the mesh visual.
 # This changes the BODY-AXIS ORDER the proximity bbox must use (see below), so a
@@ -211,7 +211,7 @@ def target_bbox_extents(target_drone: str, world_name: str, scale: float) -> tup
     return tuple(v / 2.0 for v in full)
 
 # ── Mesh-target colour override ───────────────────────────────────────────────
-# The shahed/stingjet .glb files carry their own (greyish) PBR material. An SDF
+# The prop_plane/stingjet .glb files carry their own (greyish) PBR material. An SDF
 # <material> on the visual FULLY overrides it in gz-sim 8 / ogre2 (verified with
 # headless captures: an override renders as the exact requested colour, while the
 # stock mesh renders ~[110,109,107]). "default" emits no <material> at all, so
@@ -1578,7 +1578,7 @@ def compute_world_vars(
     _ground_color = TERRAIN_THEMES[_theme]["ground_color"]
 
     # Target uniform scale. A single --target-scale multiplier applies to ANY
-    # target; when unset each target uses its own default (shahed 1.0, stingjet
+    # target; when unset each target uses its own default (prop_plane 1.0, stingjet
     # 0.1). The proximity bbox scales with the mesh so TARGET REACHED stays right.
     _tscale = float(target_scale) if target_scale is not None else float(tref["default_scale"])
     _target_scale_str = f"{_tscale:g} {_tscale:g} {_tscale:g}"
@@ -1751,7 +1751,7 @@ def render_vis_templates(
     if os.path.isfile(vis_wj2):
         render_template(vis_wj2, world_vars)
 
-    # Target model SDF (e.g. stingjet, whose scale is parameterised). shahed has
+    # Target model SDF (e.g. stingjet, whose scale is parameterised). prop_plane has
     # no template (fixed 1.0). Rendered with world_vars so `target_scale` applies.
     tgt_model = world_vars.get("target_model_name")
     if tgt_model:

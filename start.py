@@ -155,7 +155,7 @@ WORLD_MAP = {
         "sim_world":    "rocket_drone_windy_target_vis.sdf",
         "gz_name":      "windy_target",
         "target_model": "windy_target",
-        # Selectable target (balloon/shahed/stingjet), defaults to balloon. Its
+        # Selectable target (balloon/prop_plane/stingjet), defaults to balloon. Its
         # pose is driven by the wind (Lissajous drift / harmonic) thread on 9014.
         "target_drone":   True,
         "default_target": "balloon",
@@ -166,7 +166,7 @@ WORLD_MAP = {
         "gz_name":      "shake_test",
         # The bridge runs with --shake so the DRONE itself oscillates (X/Y) +
         # rocks (roll/pitch); BF's IMU reflects it. A static balloon sits in
-        # front for the drone to look at (forced balloon, not shahed/stingjet).
+        # front for the drone to look at (forced balloon, not prop_plane/stingjet).
         "shake":         True,
         "target_model":  "shake_target",
         "target_drone":  True,
@@ -1196,13 +1196,13 @@ def parse_args():
         type=float,
         default=None,
         help="Uniform scale multiplier for the target mesh (applies to any target; "
-             "default per target: shahed 1.0, stingjet 0.1, falcon_trainer 1.0). "
+             "default per target: prop_plane 1.0, stingjet 0.1, falcon_trainer 1.0). "
              "Also scales the hit-box.",
     )
     wld.add_argument(
         "--target-mesh-color",
         default=DEFAULT_TARGET_MESH_COLOR,
-        help="Flat colour for MESH targets (shahed/stingjet/falcon_trainer), overriding the "
+        help="Flat colour for MESH targets (prop_plane/stingjet/falcon_trainer), overriding the "
              "model's own greyish material. 'default' keeps the mesh material; "
              f"presets: {', '.join(TARGET_MESH_COLORS)}; or a literal 'R G B' "
              "(0-1). No effect on the balloon (a primitive with its own colour).",
