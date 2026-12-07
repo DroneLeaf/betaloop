@@ -132,13 +132,14 @@ TARGET_REFS = {
     },
     "stingjet": {
         # An MQ-9 Reaper-class airframe (span > length). The raw mesh is
-        # full-size (18.8 m span), hence the 0.1x default applied scale.
+        # full-size (18.8 m span); the 0.154x default gives the real airframe's
+        # 2.9 m span (1.65 m long, 0.50 m tall at this uniform scale).
         "label": "StingJet",
         "mesh_uri": "model://stingjet/stingjet.glb",
         "model_uri": "model://stingjet",
         "visual_pose": "0 0 0 1.57079 0 1.5708",
         "dims": (10.6864, 18.7926, 3.2261),
-        "default_scale": 0.1,
+        "default_scale": 0.154,
     },
     "falcon_trainer": {
         # A red ~1.8 m Falcon trainer RC plane. The mesh is a GENERATED

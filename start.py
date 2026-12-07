@@ -1204,7 +1204,7 @@ def parse_args():
         type=float,
         default=None,
         help="Uniform scale multiplier for the target mesh (applies to any target; "
-             "default per target: prop_plane 1.0, stingjet 0.1, falcon_trainer 1.0). "
+             "default per target: prop_plane 1.8, stingjet 0.154, falcon_trainer 1.0). "
              "Also scales the hit-box.",
     )
     wld.add_argument(

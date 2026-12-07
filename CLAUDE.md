@@ -192,7 +192,7 @@ any new motion so Ctrl-C exits cleanly.
 ## Session Addendum (2026-06-23) — parameterised target scale (all targets)
 
 - `TARGET_REFS` entries gained `base_scale` (scale at which `bbox` was measured) +
-  `default_scale` (applied default; prop_plane 1.0, stingjet 0.1).
+  `default_scale` (applied default; prop_plane 1.8, stingjet 0.154 = 2.9 m span).
   `compute_world_vars(target_scale=)` applies to **any** target: effective =
   override else `default_scale`; scales `target_bbox` by `scale/base_scale`; emits
   `target_model_name`. `render_vis_templates` also renders

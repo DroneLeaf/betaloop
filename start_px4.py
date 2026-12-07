@@ -495,7 +495,7 @@ def parse_args():
                           f"windy_target/shake_test, else {DEFAULT_TARGET_DRONE})")
     tgt.add_argument("--target-scale", type=float, default=None,
                      help="Uniform scale multiplier for the target mesh (any target; "
-                          "default per target: prop_plane 1.0, stingjet 0.1, "
+                          "default per target: prop_plane 1.8, stingjet 0.154, "
                           "falcon_trainer 1.0). Scales the hit-box too.")
     tgt.add_argument("--target-mesh-color", default=DEFAULT_TARGET_MESH_COLOR,
                      help="Flat colour for MESH targets (prop_plane/stingjet/falcon_trainer), overriding the "
