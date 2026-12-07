@@ -287,6 +287,7 @@ def _render_all_templates(drone, world_name, args):
         **lens_kwargs_from_args(args),
         chase_cam_enabled=getattr(args, "chase_cam", False),
         gimbal_enabled=getattr(args, "gimbal", False),
+        gimbal_model=getattr(args, "gimbal_model", "c40d"),
     )
 
     log.info("CTW=%.1f mass=%.3fkg Ixx=%.6f Iyy=%.6f Izz=%.6f standoff=%.3fm cam_pitch=%.1f°",
@@ -989,6 +990,13 @@ def parse_args():
              "(boost_sim_priority.sh --device-link); a real device there is never replaced. "
              "Empty = --gimbal-link only.",
     )
+    slk.add_argument(
+        "--gimbal-model", choices=["c40d", "c20d"], default="c40d",
+        help="Simulated gimbal model: c40d (pan = protocol pitch, inner joint; tilt outer) or "
+             "c20d (pan = protocol roll, OUTER joint; tilt inner) — each with its own "
+             "pan/tilt signs and limits (bf_sim_bridge gimbal.h set_model) and joint layout "
+             "in the drone model (common.gimbal_joint_layout). Default c40d.",
+    )
     for _ax in ("pan", "tilt"):
         slk.add_argument(f"--gimbal-{_ax}-delay-ms", type=float, default=5.0,
                          help=f"Gimbal {_ax} axis dead time in ms (0-1000, default 5)")
@@ -1532,13 +1540,15 @@ def main():
                         atexit.register(unlink_sim_device, port, args.gimbal_link)
                 else:
                     bridge_link = port
-            bridge_args += ["--gimbal", "--gimbal-link", bridge_link,
+            bridge_args += ["--gimbal", "--gimbal-model", args.gimbal_model,
+                            "--gimbal-link", bridge_link,
                             "--gimbal-pan-delay-ms", f"{args.gimbal_pan_delay_ms:g}",
                             "--gimbal-pan-tau-ms", f"{args.gimbal_pan_tau_ms:g}",
                             "--gimbal-tilt-delay-ms", f"{args.gimbal_tilt_delay_ms:g}",
                             "--gimbal-tilt-tau-ms", f"{args.gimbal_tilt_tau_ms:g}"]
-            log.info("Camera gimbal: virtual serial port %s (pan d=%g tau=%g ms, "
-                     "tilt d=%g tau=%g ms)", port or bridge_link, args.gimbal_pan_delay_ms,
+            log.info("Camera gimbal %s: virtual serial port %s (pan d=%g tau=%g ms, "
+                     "tilt d=%g tau=%g ms)", args.gimbal_model, port or bridge_link,
+                     args.gimbal_pan_delay_ms,
                      args.gimbal_pan_tau_ms, args.gimbal_tilt_delay_ms, args.gimbal_tilt_tau_ms)
         L = args.single_spec
         if L:

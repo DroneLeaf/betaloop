@@ -1128,6 +1128,7 @@ def compute_model_vars(
     # neutral — and ExternalPosePlugin drives its two joints from the pose
     # datagram. The chase camera is a 3rd-person view and stays on base_link.
     gimbal_enabled: bool = False,
+    gimbal_model: str = "c40d",
 ) -> dict:
     """Compute model template variables from drone ref and overrides.
 
@@ -1472,6 +1473,7 @@ def compute_model_vars(
         # Chase camera — rectilinear, 3rd-person
         "chase_cam_enabled": bool(chase_cam_enabled),
         "gimbal_enabled": bool(gimbal_enabled),
+        **gimbal_joint_layout(gimbal_model),
         "camera_shm_export": bool(camera_shm_export),
         # GPU fisheye warp specs for ShmCameraExportPlugin (<warp> elements).
         "shm_warp": _shm_warp,
@@ -2456,6 +2458,30 @@ def add_sensor_error_args(group) -> None:
                             "one of this much sim time earlier")
     group.add_argument("--sensor-noise-seed", dest=SENSOR_SEED_KEY, type=int, default=0,
                        help="Sensor-noise RNG seed (0 = a fresh random seed each run)")
+
+
+# Simulated gimbal models (bf_sim_bridge --gimbal-model, gimbal.h set_model).
+# The joints are the manufacturer's (roll OUTER, pitch inner; ExternalPosePlugin
+# takes them in that order from the pose datagram); which one is DroneLeaf's
+# pan / tilt and the axis each turns about (FLU, the bridge's Config::mount):
+#   c40d  outer = TILT about the drone's left (0 1 0), inner = PAN about its forward (1 0 0)
+#   c20d  outer = PAN about the drone's forward (1 0 0), inner = TILT about its right (0 -1 0)
+GIMBAL_MODELS = ("c40d", "c20d")
+DEFAULT_GIMBAL_MODEL = "c40d"
+
+
+def gimbal_joint_layout(model: str) -> dict:
+    """Template vars for the gimbal joints of *model* (unknown → c40d)."""
+    if model == "c20d":
+        outer = ("gimbal_pan_joint", "gimbal_pan_link", "1 0 0")
+        inner = ("gimbal_tilt_joint", "0 -1 0")
+    else:
+        outer = ("gimbal_tilt_joint", "gimbal_tilt_link", "0 1 0")
+        inner = ("gimbal_pan_joint", "1 0 0")
+    return {"gimbal_model": model if model in GIMBAL_MODELS else DEFAULT_GIMBAL_MODEL,
+            "gimbal_outer_joint": outer[0], "gimbal_outer_link": outer[1],
+            "gimbal_outer_axis": outer[2],
+            "gimbal_inner_joint": inner[0], "gimbal_inner_axis": inner[1]}
 
 
 # Link that carries the onboard cameras: the camera gimbal's payload link when
