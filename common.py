@@ -718,6 +718,98 @@ def ensure_ground_mesh(tile_m: float = GROUND_TILE_M) -> str:
     return path
 
 
+# Baylands terrain clutter. The DAE is ONE mesh grouped by material — one
+# flat <node> + one <geometry> per material — so trees and structures can be
+# dropped by material name. Measured heights (world frame): Leaves/Bark = the
+# trees (to ~26 m; ~160k of the mesh's ~400k triangles); Metal_Roof = shade
+# roofs at ~5 m, Metal = posts/frames to ~5.7 m, RustyMetal = ~2.5 m
+# structures, PicnicTable. Everything else (grass, roads, paths, curbs,
+# sidewalks, water, flat tree planters) stays: it IS the ground.
+TERRAIN_CLUTTER = {
+    "trees": ("Leaves", "Bark"),
+    "objects": ("Metal_Roof", "Metal", "RustyMetal", "PicnicTable"),
+}
+_TERRAIN_MEDIA_DIR = os.path.join("models", "baylands_terrain", "media")
+_TERRAIN_DAE = "baylands_03.DAE"
+
+
+def terrain_model_name(trees: bool = True, objects: bool = True) -> str:
+    """Gazebo model name of the baylands terrain variant (stock = both on)."""
+    drop = [k for k, on in (("trees", trees), ("objects", objects)) if not on]
+    return "baylands_terrain" + "".join(f"_no{k}" for k in drop)
+
+
+def _filter_terrain_dae(src: str, dst: str, materials) -> None:
+    """Copy the baylands DAE without the <geometry> + <node> of `materials`.
+
+    Line-based on purpose: the file's elements each open and close on their
+    own lines and its visual-scene nodes are flat, so this keeps every other
+    byte as authored (an XML round-trip would rewrite 96 MB of formatting).
+    """
+    opens = tuple(f'<geometry id="{m}-lib"' for m in materials) + tuple(
+        f'<node name="{m}" ' for m in materials)
+    dropped = 0
+    tmp = dst + ".tmp"
+    with open(src) as fi, open(tmp, "w") as fo:
+        skip_until = None
+        for line in fi:
+            s = line.lstrip()
+            if skip_until is None:
+                if s.startswith(opens):
+                    skip_until = "</geometry>" if s.startswith("<geometry") else "</node>"
+                    dropped += 1
+                    continue
+                fo.write(line)
+            elif s.startswith(skip_until):
+                skip_until = None
+    if dropped != 2 * len(materials):
+        os.unlink(tmp)
+        raise RuntimeError(f"terrain DAE layout changed: dropped {dropped} "
+                           f"elements, expected {2 * len(materials)}")
+    os.replace(tmp, dst)
+
+
+def ensure_terrain_variant(trees: bool = True, objects: bool = True) -> str:
+    """Make sure the baylands variant without trees / objects exists.
+
+    Returns its model name (the world templates include model://<name>).
+    Stock (both on) = the committed `baylands_terrain`, nothing generated.
+    Otherwise writes (gitignored, rebuilt only when missing or older than the
+    stock DAE):
+      models/baylands_terrain/media/baylands_03_<suffix>.DAE — next to the
+        stock DAE so its relative Textures/ paths (incl. the live terrain
+        theme) resolve unchanged;
+      models/baylands_terrain_<suffix>/{model.config,model.sdf} — the stock
+        model with the mesh URI pointed at that DAE.
+    """
+    name = terrain_model_name(trees, objects)
+    if name == "baylands_terrain":
+        return name
+    suffix = name[len("baylands_terrain_"):]
+    media = os.path.join(AEROLOOP_HOME, _TERRAIN_MEDIA_DIR)
+    src = os.path.join(media, _TERRAIN_DAE)
+    dae_name = f"baylands_03_{suffix}.DAE"
+    dst = os.path.join(media, dae_name)
+    drop = [m for k, on in (("trees", trees), ("objects", objects)) if not on
+            for m in TERRAIN_CLUTTER[k]]
+    if not os.path.isfile(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
+        _filter_terrain_dae(src, dst, drop)
+        log.info("Terrain variant '%s': removed %s", name, ", ".join(drop))
+    stock_dir = os.path.join(AEROLOOP_HOME, "models", "baylands_terrain")
+    mdir = os.path.join(AEROLOOP_HOME, "models", name)
+    os.makedirs(mdir, exist_ok=True)
+    with open(os.path.join(stock_dir, "model.sdf")) as f:
+        sdf = f.read().replace(f"media/{_TERRAIN_DAE}", f"media/{dae_name}")
+    with open(os.path.join(stock_dir, "model.config")) as f:
+        cfg = f.read()
+    for fname, text in (("model.sdf", sdf), ("model.config", cfg)):
+        p = os.path.join(mdir, fname)
+        if not (os.path.isfile(p) and open(p).read() == text):
+            with open(p, "w") as f:
+                f.write(text)
+    return name
+
+
 def apply_terrain_theme(theme: str | None) -> None:
     """Copy the terrain theme's texture set over the live baylands textures.
 
@@ -1566,6 +1658,8 @@ def compute_world_vars(
     pilot_heading_deg: float | None = None,
     terrain_theme: str | None = None,
     sky_brightness: float | None = None,
+    terrain_trees: bool = True,
+    terrain_objects: bool = True,
     sim_step: float | None = None,
 ) -> dict:
     """Compute world template variables from drone and world settings.
@@ -1683,6 +1777,11 @@ def compute_world_vars(
         "ground_mesh_uri": "file://" + os.path.join(AEROLOOP_HOME, GROUND_MESH_REL),
         "ground_texture_uri": "file://" + os.path.join(AEROLOOP_HOME, GROUND_TEXTURE_REL),
         **_sky_vars(sky_brightness),
+        # Baylands variant without trees / structures (render_vis_templates
+        # generates it; both on = the stock model, renders byte-identical).
+        "terrain_model": terrain_model_name(terrain_trees, terrain_objects),
+        "terrain_trees": bool(terrain_trees),
+        "terrain_objects": bool(terrain_objects),
         "pedestal_radius": _pedestal_radius,
         "pedestal_height": _pedestal_height,
         "target_mesh_uri": tref["mesh_uri"],
@@ -1722,6 +1821,11 @@ def render_vis_templates(
     # Far-ground quad. Textured from the live (theme-applied) grass texture, so
     # this must not run before apply_terrain_theme.
     ensure_ground_mesh()
+
+    # Baylands without trees / objects: a filtered copy of the DAE + a model
+    # dir pointing at it (stock = nothing generated).
+    ensure_terrain_variant(world_vars.get("terrain_trees", True),
+                           world_vars.get("terrain_objects", True))
 
     # Rebuild the ogre2 skybox cubemap for the requested sky brightness and
     # cloud density (SDF can't do either — see ensure_sky_media). The env var

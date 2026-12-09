@@ -330,6 +330,8 @@ def _render_all_templates(drone, world_name, args):
         player_heading_deg=getattr(args, "player_heading_deg", None),
         pilot_heading_deg=getattr(args, "pilot_heading_deg", None),
         terrain_theme=getattr(args, "terrain_theme", None),
+        terrain_trees=getattr(args, "terrain_trees", True),
+        terrain_objects=getattr(args, "terrain_objects", True),
         sky_brightness=getattr(args, "sky_brightness", None),
         sim_step=_sim_step,
     )
@@ -530,6 +532,15 @@ def parse_args():
         help="Terrain theme: swaps the baylands ground textures + ground-plane "
              "tint (desert | lush) (default: desert)",
     )
+    sim.add_argument("--terrain-trees", dest="terrain_trees",
+                     action=argparse.BooleanOptionalAction, default=True,
+                     help="Baylands terrain trees (moving_target; --no-terrain-trees "
+                          "removes them) (default: on)")
+    sim.add_argument("--terrain-objects", dest="terrain_objects",
+                     action=argparse.BooleanOptionalAction, default=True,
+                     help="Baylands structures: shade roofs, posts, picnic tables "
+                          "(moving_target; --no-terrain-objects removes them) "
+                          "(default: on)")
     sim.add_argument(
         "--sky-brightness",
         dest="sky_brightness",

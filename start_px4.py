@@ -339,6 +339,15 @@ def parse_args():
     sim.add_argument("--terrain-theme", choices=list(TERRAIN_THEMES), default=None,
                      help="Terrain theme: swaps the baylands ground textures + "
                           "ground-plane tint (desert | lush) (default: desert)")
+    sim.add_argument("--terrain-trees", dest="terrain_trees",
+                     action=argparse.BooleanOptionalAction, default=True,
+                     help="Baylands terrain trees (moving_target; --no-terrain-trees "
+                          "removes them) (default: on)")
+    sim.add_argument("--terrain-objects", dest="terrain_objects",
+                     action=argparse.BooleanOptionalAction, default=True,
+                     help="Baylands structures: shade roofs, posts, picnic tables "
+                          "(moving_target; --no-terrain-objects removes them) "
+                          "(default: on)")
     sim.add_argument("--sky-brightness", dest="sky_brightness", type=float, default=None,
                      help="Sky/sun brightness 0.15-1.0: 1.0 = bright noon, lower = "
                           "warmer, lower sun like late afternoon (default: 1.0)")
@@ -666,6 +675,8 @@ def main():
         player_heading_deg=getattr(args, "player_heading_deg", None),
         pilot_heading_deg=getattr(args, "pilot_heading_deg", None),
         terrain_theme=getattr(args, "terrain_theme", None),
+        terrain_trees=getattr(args, "terrain_trees", True),
+        terrain_objects=getattr(args, "terrain_objects", True),
         sky_brightness=getattr(args, "sky_brightness", None),
         sim_step=_sim_step,
     )
