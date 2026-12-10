@@ -165,8 +165,6 @@ def parse_args():
                      help="Enable the wide-FOV tracker camera (fisheye by default) (default: on)")
     sim.add_argument("--tracker-narrow-cam", action=argparse.BooleanOptionalAction, default=False,
                      help="Enable the narrow-FOV tracker camera (rectilinear by default) (default: off)")
-    sim.add_argument("--thermal-cam", action=argparse.BooleanOptionalAction, default=False,
-                     help="Enable the thermal camera (rectilinear by default, white-hot) (default: off)")
     # ── Pilot (FPV) camera geometry — rectilinear ──
     sim.add_argument("--fpv-hfov", type=float, default=114.6,
                      help="Pilot camera horizontal FOV in degrees (default: 114.6)")
@@ -246,74 +244,17 @@ def parse_args():
     sim.add_argument("--tracker-narrow-fisheye", action=argparse.BooleanOptionalAction, default=False,
                      help="Render the narrow tracker as fisheye (wideanglecamera); default "
                           "rectilinear, pass --tracker-narrow-fisheye to enable (default: rectilinear)")
-    # ── Thermal camera geometry (rectilinear/fisheye via --thermal-fisheye), white-hot ──
-    sim.add_argument("--thermal-cam-pitch", type=float, default=-80.0,
-                     help="Thermal camera pitch in degrees (default: -80)")
-    sim.add_argument("--thermal-cam-offset-x", type=float, default=0.0,
-                     help="Thermal camera mount offset X in mm, drone body frame "
-                          "(x forward); unrotated by the camera tilt/twist (default: 0)")
-    sim.add_argument("--thermal-cam-offset-y", type=float, default=0.0,
-                     help="Thermal camera mount offset Y in mm, drone body frame "
-                          "(y positive to the drone's RIGHT); unrotated by the camera "
-                          "tilt/twist (default: 0)")
-    sim.add_argument("--thermal-cam-rotation-about-y", type=float, default=0.0,
-                     help="Thermal camera sensor-seating misalignment: rotation about the DRONE BODY y axis (positive = nose UP) in deg, applied AFTER tilt/twist (before rot-about-x) (default: 0)")
-    sim.add_argument("--thermal-cam-rotation-about-x", type=float, default=0.0,
-                     help="Thermal camera sensor-seating misalignment: rotation about the DRONE BODY x axis (forward, positive banks LEFT) in deg, applied AFTER tilt/twist and rot-about-y (default: 0)")
-    sim.add_argument("--thermal-cam-roll", type=float, default=0.0,
-                     help="Thermal camera roll in degrees (default: 0)")
-    sim.add_argument("--thermal-hfov", type=float, default=114.6,
-                     help="Thermal camera horizontal FOV in degrees (default: 114.6)")
-    sim.add_argument("--thermal-vfov", type=float, default=98.9,
-                     help="Thermal camera vertical FOV in degrees (default: 98.9)")
-    sim.add_argument("--thermal-cam-width", type=float, default=640,
-                     help="Thermal camera source width in pixels (default: 640)")
-    sim.add_argument("--thermal-cam-height", type=float, default=480,
-                     help="Thermal camera output height in pixels (default: 480)")
-    sim.add_argument("--thermal-cam-fps", type=int, default=30,
-                     help="Thermal camera Gazebo update rate in Hz (default: 30)")
-    sim.add_argument("--thermal-supersample", type=int, default=1, choices=[1, 2, 3, 4],
-                     help="Render the thermal camera at Nx the configured size; gz_image_bridge area-averages back down (anti-aliasing for sub-pixel geometry). 1=off (default)")
-    sim.add_argument("--thermal-principal-offset-x", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +x UP on screen (= toward the drone's aft in the de-twisted view). Exact on warp-capable feeds; ignored (warning) on the native cubemap path (default: 0)")
-    sim.add_argument("--thermal-principal-offset-y", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +y RIGHT on screen (default: 0)")
-    sim.add_argument("--thermal-fisheye", action=argparse.BooleanOptionalAction, default=False,
-                     help="Render the thermal cam as fisheye (wideanglecamera); default "
-                          "rectilinear, pass --thermal-fisheye to enable (default: rectilinear)")
-    # ── Utility camera (clone of the wide tracker; clean, no OSD; own SHM) ──
-    sim.add_argument("--utility-cam", action=argparse.BooleanOptionalAction, default=False,
-                     help="Enable the utility camera — clone of the wide tracker feed "
-                          "(clean/no-OSD, own SHM fpv_utility_cam) (default: off)")
-    sim.add_argument("--utility-cam-pitch", type=float, default=-80.0,
-                     help="Utility camera pitch in degrees (default: -80)")
-    sim.add_argument("--utility-cam-roll", type=float, default=0.0,
-                     help="Utility camera roll in degrees (default: 0)")
-    sim.add_argument("--utility-hfov", type=float, default=114.6,
-                     help="Utility camera horizontal FOV in degrees (default: 114.6)")
-    sim.add_argument("--utility-vfov", type=float, default=98.9,
-                     help="Utility camera vertical FOV in degrees (default: 98.9)")
-    sim.add_argument("--utility-cam-width", type=float, default=640,
-                     help="Utility camera source width in pixels (default: 640)")
-    sim.add_argument("--utility-cam-height", type=float, default=480,
-                     help="Utility camera output height in pixels (default: 480)")
-    sim.add_argument("--utility-cam-fps", type=int, default=30,
-                     help="Utility camera Gazebo update rate in Hz (default: 30)")
+    sim.add_argument("--tracker-wide-thermal", action=argparse.BooleanOptionalAction, default=False,
+                     help="Style tracker camera A as a white-hot thermal feed "
+                          "(luminance recolour in gz_image_bridge; SHM + RTSP) (default: off)")
+    sim.add_argument("--tracker-narrow-thermal", action=argparse.BooleanOptionalAction, default=False,
+                     help="Style tracker camera B as a white-hot thermal feed (default: off)")
     sim.add_argument("--gpu-warp", action=argparse.BooleanOptionalAction, default=True,
                      help="Fisheye warp on the GPU inside ShmCameraExportPlugin (the bridge only copies) for warp-mode feeds with supersample 1 and shm transport; --no-gpu-warp = the CPU warp in gz_image_bridge (default: on)")
     sim.add_argument("--ogre-workers", type=int, default=DEFAULT_OGRE_WORKERS,
                      help="Cap OgreNext's scene-manager worker threads in the gz server (stock = one per logical core; every camera render waits on all of them). 2 measured best on a loaded 6c/12t laptop; 0 = stock (default: %(default)s)")
     sim.add_argument("--camera-transport", choices=["shm", "topic"], default="shm",
                      help="How gz_image_bridge receives camera frames: shm = in-process ShmCameraExportPlugin segments (no gz-transport image publish; 2 tracker cams 45 -> 90 fps), topic = legacy gz-transport subscription (default: shm)")
-    sim.add_argument("--utility-supersample", type=int, default=1, choices=[1, 2, 3, 4],
-                     help="Render the utility camera at Nx the configured size; gz_image_bridge area-averages back down (anti-aliasing for sub-pixel geometry). 1=off (default)")
-    sim.add_argument("--utility-principal-offset-x", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +x UP on screen (= toward the drone's aft in the de-twisted view). Exact on warp-capable feeds; ignored (warning) on the native cubemap path (default: 0)")
-    sim.add_argument("--utility-principal-offset-y", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +y RIGHT on screen (default: 0)")
-    sim.add_argument("--utility-fisheye", action=argparse.BooleanOptionalAction, default=True,
-                     help="Render the utility cam as fisheye (wideanglecamera); "
-                          "--no-utility-fisheye makes it rectilinear (default: fisheye)")
     # Per-camera fisheye lens intrinsics (--<cam>-lens-c1/c2/c3/fun); see common.add_lens_args.
     add_lens_args(sim)
     # Backward compatibility: applies to both cameras if explicitly provided.
@@ -590,22 +531,14 @@ def main():
         tracker_wide_fisheye=getattr(args, "tracker_wide_fisheye", True),
         tracker_wide_supersample=getattr(args, "tracker_wide_supersample", 1),
         tracker_narrow_supersample=getattr(args, "tracker_narrow_supersample", 1),
-        thermal_supersample=getattr(args, "thermal_supersample", 1),
-        utility_supersample=getattr(args, "utility_supersample", 1),
         camera_shm_export=(getattr(args, "camera_transport", "shm") == "shm"),
         gpu_warp=getattr(args, "gpu_warp", True),
         tracker_wide_principal_offset_x=getattr(args, "tracker_wide_principal_offset_x", 0.0),
         tracker_wide_principal_offset_y=getattr(args, "tracker_wide_principal_offset_y", 0.0),
         tracker_narrow_principal_offset_x=getattr(args, "tracker_narrow_principal_offset_x", 0.0),
         tracker_narrow_principal_offset_y=getattr(args, "tracker_narrow_principal_offset_y", 0.0),
-        thermal_principal_offset_x=getattr(args, "thermal_principal_offset_x", 0.0),
-        thermal_principal_offset_y=getattr(args, "thermal_principal_offset_y", 0.0),
-        utility_principal_offset_x=getattr(args, "utility_principal_offset_x", 0.0),
-        utility_principal_offset_y=getattr(args, "utility_principal_offset_y", 0.0),
         tracker_wide_cam_height=getattr(args, "tracker_wide_cam_height", 480),
         tracker_narrow_cam_height=getattr(args, "tracker_narrow_cam_height", 480),
-        thermal_cam_height=getattr(args, "thermal_cam_height", 480),
-        utility_cam_height=getattr(args, "utility_cam_height", 480),
         tracker_narrow_enabled=getattr(args, "tracker_narrow_cam", False),
         tracker_narrow_cam_pitch=args.tracker_narrow_cam_pitch,
         tracker_narrow_cam_roll=args.tracker_narrow_cam_roll,
@@ -618,26 +551,6 @@ def main():
         tracker_narrow_cam_width=args.tracker_narrow_cam_width,
         tracker_narrow_cam_fps=getattr(args, "tracker_narrow_cam_fps", 30),
         tracker_narrow_fisheye=getattr(args, "tracker_narrow_fisheye", False),
-        thermal_cam_enabled=getattr(args, "thermal_cam", False),
-        thermal_cam_pitch=getattr(args, "thermal_cam_pitch", -80.0),
-        thermal_cam_roll=getattr(args, "thermal_cam_roll", 0.0),
-        thermal_cam_offset_x_mm=getattr(args, "thermal_cam_offset_x", 0.0),
-        thermal_cam_offset_y_mm=getattr(args, "thermal_cam_offset_y", 0.0),
-        thermal_cam_rotation_about_y_deg=getattr(args, "thermal_cam_rotation_about_y", 0.0),
-        thermal_cam_rotation_about_x_deg=getattr(args, "thermal_cam_rotation_about_x", 0.0),
-        thermal_hfov_deg=getattr(args, "thermal_hfov", 114.6),
-        thermal_vfov_deg=getattr(args, "thermal_vfov", 98.9),
-        thermal_cam_width=getattr(args, "thermal_cam_width", 640),
-        thermal_cam_fps=getattr(args, "thermal_cam_fps", 30),
-        thermal_fisheye=getattr(args, "thermal_fisheye", False),
-        utility_cam_enabled=getattr(args, "utility_cam", False),
-        utility_cam_pitch=getattr(args, "utility_cam_pitch", -80.0),
-        utility_cam_roll=getattr(args, "utility_cam_roll", 0.0),
-        utility_hfov_deg=getattr(args, "utility_hfov", 114.6),
-        utility_vfov_deg=getattr(args, "utility_vfov", 98.9),
-        utility_cam_width=getattr(args, "utility_cam_width", 640),
-        utility_cam_fps=getattr(args, "utility_cam_fps", 30),
-        utility_fisheye=getattr(args, "utility_fisheye", True),
         **lens_kwargs_from_args(args),
         chase_cam_enabled=getattr(args, "chase_cam", False),
     )
@@ -766,7 +679,7 @@ def main():
     log.info("MAVLink OSD enabled (UDP port %d)", args.mavlink_port)
     fpv_bridge_proc, width, height = start_fpv_bridge(args, pm, osd_args=osd_args)
     chase_bridge_proc = start_chase_bridge(args, pm)
-    # Optional clean (no-OSD) wide + narrow tracker + thermal feeds.
+    # Optional clean (no-OSD) tracker camera A / B feeds.
     start_tracker_bridges(args, pm)
 
     # ── 5. Target trajectory threads ──

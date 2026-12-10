@@ -7,22 +7,23 @@ dynamics at 250 Hz.  OSD is always enabled.
 
 Cameras (each independently switchable on/off before launch):
   - pilot          fpv_cam                rectilinear, OSD   --pilot-cam/--no-pilot-cam
-  - tracker-wide   fpv_tracker_wide_cam   fisheye (default)  --tracker-wide-cam/--no-...
-  - tracker-narrow fpv_tracker_narrow_cam rectilinear (def.) --tracker-narrow-cam/--no-...
-  - thermal        fpv_thermal_cam        rectilinear, w-hot --thermal-cam/--no-thermal-cam
+  - tracker A      fpv_tracker_wide_cam   fisheye (default)  --tracker-wide-cam/--no-...
+  - tracker B      fpv_tracker_narrow_cam rectilinear (def.) --tracker-narrow-cam/--no-...
   - chase          chase_cam              rectilinear 3rd-pp --chase-cam/--no-chase-cam
 
-Each tracker/thermal feed's projection is independently selectable between fisheye
+Either tracker camera can be styled as a white-hot thermal feed
+(--tracker-wide-thermal / --tracker-narrow-thermal; the internal names keep
+"wide" / "narrow"). Each tracker feed's projection is independently selectable between fisheye
 (wideanglecamera) and rectilinear via --<feed>-fisheye / --no-<feed>-fisheye.
 Fisheye matches the spherical-calibrated camera the MSC/PN guidance estimator
 assumes; rectilinear renders faster (fisheye cubemaps serialise the gz render
-thread). Defaults: wide=fisheye, narrow=rectilinear, thermal=rectilinear.
+thread). Defaults: A=fisheye, B=rectilinear.
 
 Usage:
     python3 start.py --world moving_target --gazebo
     python3 start.py --world collision_test --cam-pitch -90 --gazebo
     python3 start.py --drone iris --gazebo --chase-cam
-    python3 start.py --world moving_target --tracker-narrow-cam --thermal-cam --gazebo
+    python3 start.py --world moving_target --tracker-narrow-cam --tracker-narrow-thermal --gazebo
     python3 start.py --world moving_target --no-pilot-cam --gazebo
 
     # Tune drone params
@@ -236,22 +237,14 @@ def _render_all_templates(drone, world_name, args):
         tracker_wide_fisheye=getattr(args, "tracker_wide_fisheye", True),
         tracker_wide_supersample=getattr(args, "tracker_wide_supersample", 1),
         tracker_narrow_supersample=getattr(args, "tracker_narrow_supersample", 1),
-        thermal_supersample=getattr(args, "thermal_supersample", 1),
-        utility_supersample=getattr(args, "utility_supersample", 1),
         camera_shm_export=(getattr(args, "camera_transport", "shm") == "shm"),
         gpu_warp=getattr(args, "gpu_warp", True),
         tracker_wide_principal_offset_x=getattr(args, "tracker_wide_principal_offset_x", 0.0),
         tracker_wide_principal_offset_y=getattr(args, "tracker_wide_principal_offset_y", 0.0),
         tracker_narrow_principal_offset_x=getattr(args, "tracker_narrow_principal_offset_x", 0.0),
         tracker_narrow_principal_offset_y=getattr(args, "tracker_narrow_principal_offset_y", 0.0),
-        thermal_principal_offset_x=getattr(args, "thermal_principal_offset_x", 0.0),
-        thermal_principal_offset_y=getattr(args, "thermal_principal_offset_y", 0.0),
-        utility_principal_offset_x=getattr(args, "utility_principal_offset_x", 0.0),
-        utility_principal_offset_y=getattr(args, "utility_principal_offset_y", 0.0),
         tracker_wide_cam_height=getattr(args, "tracker_wide_cam_height", 480),
         tracker_narrow_cam_height=getattr(args, "tracker_narrow_cam_height", 480),
-        thermal_cam_height=getattr(args, "thermal_cam_height", 480),
-        utility_cam_height=getattr(args, "utility_cam_height", 480),
         tracker_narrow_enabled=getattr(args, "tracker_narrow_cam", False),
         tracker_narrow_cam_pitch=args.tracker_narrow_cam_pitch,
         tracker_narrow_cam_roll=args.tracker_narrow_cam_roll,
@@ -264,26 +257,6 @@ def _render_all_templates(drone, world_name, args):
         tracker_narrow_cam_width=args.tracker_narrow_cam_width,
         tracker_narrow_cam_fps=getattr(args, "tracker_narrow_cam_fps", 30),
         tracker_narrow_fisheye=getattr(args, "tracker_narrow_fisheye", False),
-        thermal_cam_enabled=getattr(args, "thermal_cam", False),
-        thermal_cam_pitch=getattr(args, "thermal_cam_pitch", -80.0),
-        thermal_cam_roll=getattr(args, "thermal_cam_roll", 0.0),
-        thermal_cam_offset_x_mm=getattr(args, "thermal_cam_offset_x", 0.0),
-        thermal_cam_offset_y_mm=getattr(args, "thermal_cam_offset_y", 0.0),
-        thermal_cam_rotation_about_y_deg=getattr(args, "thermal_cam_rotation_about_y", 0.0),
-        thermal_cam_rotation_about_x_deg=getattr(args, "thermal_cam_rotation_about_x", 0.0),
-        thermal_hfov_deg=getattr(args, "thermal_hfov", 114.6),
-        thermal_vfov_deg=getattr(args, "thermal_vfov", 98.9),
-        thermal_cam_width=getattr(args, "thermal_cam_width", 640),
-        thermal_cam_fps=getattr(args, "thermal_cam_fps", 30),
-        thermal_fisheye=getattr(args, "thermal_fisheye", False),
-        utility_cam_enabled=getattr(args, "utility_cam", False),
-        utility_cam_pitch=getattr(args, "utility_cam_pitch", -80.0),
-        utility_cam_roll=getattr(args, "utility_cam_roll", 0.0),
-        utility_hfov_deg=getattr(args, "utility_hfov", 114.6),
-        utility_vfov_deg=getattr(args, "utility_vfov", 98.9),
-        utility_cam_width=getattr(args, "utility_cam_width", 640),
-        utility_cam_fps=getattr(args, "utility_cam_fps", 30),
-        utility_fisheye=getattr(args, "utility_fisheye", True),
         **lens_kwargs_from_args(args),
         chase_cam_enabled=getattr(args, "chase_cam", False),
         gimbal_enabled=getattr(args, "gimbal", False),
@@ -785,6 +758,11 @@ def parse_args():
     drn.add_argument("--tracker-narrow-fisheye", action=argparse.BooleanOptionalAction, default=False,
                      help="Render the narrow tracker as fisheye (wideanglecamera). Default is "
                           "rectilinear; pass --tracker-narrow-fisheye to enable (default: rectilinear)")
+    drn.add_argument("--tracker-wide-thermal", action=argparse.BooleanOptionalAction, default=False,
+                     help="Style tracker camera A as a white-hot thermal feed "
+                          "(luminance recolour in gz_image_bridge; SHM + RTSP) (default: off)")
+    drn.add_argument("--tracker-narrow-thermal", action=argparse.BooleanOptionalAction, default=False,
+                     help="Style tracker camera B as a white-hot thermal feed (default: off)")
     drn.add_argument("--tracker-narrow-rtsp", type=str, default=None, metavar="URL",
                      help="Push the (clean, no-OSD) narrow tracker feed as H.264 to this "
                           "RTSP URL, e.g. rtsp://127.0.0.1:8554/tracker_narrow (off if unset)")
@@ -806,120 +784,15 @@ def parse_args():
     drn.add_argument("--tracker-narrow-rtsp-height", type=int, default=0,
                      help="Explicit narrow tracker RTSP output height in px (0=camera height)")
 
-    # ── Thermal camera (optional dedicated sensor, rectilinear/fisheye via --thermal-fisheye; white-hot) ──
-    drn.add_argument("--thermal-cam", action=argparse.BooleanOptionalAction, default=False,
-                     help="Enable the simulated thermal camera (a 2nd tracker feed, "
-                          "white-hot grayscale, dedicated sensor, rectilinear by default) (default: off)")
-    drn.add_argument("--thermal-cam-pitch", type=float, default=-80.0,
-                     help="Thermal camera tilt in degrees (default: -80)")
-    drn.add_argument("--thermal-cam-roll", type=float, default=0.0,
-                     help="Thermal camera twist in degrees (default: 0)")
-    drn.add_argument("--thermal-cam-offset-x", type=float, default=0.0,
-                     help="Thermal camera mount offset X in mm, drone body frame "
-                          "(x forward); unrotated by the camera tilt/twist (default: 0)")
-    drn.add_argument("--thermal-cam-offset-y", type=float, default=0.0,
-                     help="Thermal camera mount offset Y in mm, drone body frame "
-                          "(y positive to the drone's RIGHT); unrotated by the camera "
-                          "tilt/twist (default: 0)")
-    drn.add_argument("--thermal-cam-rotation-about-y", type=float, default=0.0,
-                     help="Thermal camera sensor-seating misalignment: rotation about the DRONE BODY y axis (positive = nose UP) in deg, applied AFTER tilt/twist (before rot-about-x) (default: 0)")
-    drn.add_argument("--thermal-cam-rotation-about-x", type=float, default=0.0,
-                     help="Thermal camera sensor-seating misalignment: rotation about the DRONE BODY x axis (forward, positive banks LEFT) in deg, applied AFTER tilt/twist and rot-about-y (default: 0)")
-    drn.add_argument("--thermal-hfov", type=float, default=114.6,
-                     help="Thermal camera horizontal FOV in degrees (default: 114.6)")
-    drn.add_argument("--thermal-vfov", type=float, default=98.9,
-                     help="Thermal camera vertical FOV in degrees (default: 98.9)")
-    drn.add_argument("--thermal-cam-width", type=float, default=640,
-                     help="Thermal camera output width in px (default: 640)")
-    drn.add_argument("--thermal-cam-height", type=float, default=480,
-                     help="Thermal camera output height in px (default: 480)")
-    drn.add_argument("--thermal-cam-fps", type=int, default=30,
-                     help="Thermal camera Gazebo update rate / RTSP framerate (default: 30)")
-    drn.add_argument("--thermal-supersample", type=int, default=1, choices=[1, 2, 3, 4],
-                     help="Render the thermal camera at Nx the configured size; gz_image_bridge area-averages back down (anti-aliasing for sub-pixel geometry). 1=off (default)")
-    drn.add_argument("--thermal-principal-offset-x", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +x UP on screen (= toward the drone's aft in the de-twisted view). Exact on warp-capable feeds; ignored (warning) on the native cubemap path (default: 0)")
-    drn.add_argument("--thermal-principal-offset-y", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +y RIGHT on screen (default: 0)")
-    drn.add_argument("--thermal-fisheye", action=argparse.BooleanOptionalAction, default=False,
-                     help="Render the thermal cam as fisheye (wideanglecamera). Default is "
-                          "rectilinear; pass --thermal-fisheye to enable (default: rectilinear)")
-    drn.add_argument("--thermal-rtsp", type=str, default=None, metavar="URL",
-                     help="Push the thermal feed as H.264 to this RTSP URL "
-                          "(off if unset), e.g. rtsp://127.0.0.1:8554/thermal")
-    drn.add_argument("--thermal-rtsp-bitrate", type=str, default="4M",
-                     help="Thermal RTSP libx264 target/cap bitrate (default: 4M)")
-    drn.add_argument("--thermal-rtsp-crf", type=int, default=23,
-                     help="Thermal RTSP libx264 CRF 0-51 (lower=better; 0=off/use bitrate), capped by bitrate (default: 23)")
-    drn.add_argument("--thermal-rtsp-gop", type=int, default=0,
-                     help="Thermal RTSP GOP/keyframe interval in frames; shorter=faster reader startup (0=auto: fps*2) (default: 0)")
-    drn.add_argument("--thermal-rtsp-preset", type=str, default="ultrafast",
-                     help="Thermal RTSP libx264 preset (default: ultrafast)")
-    drn.add_argument("--thermal-rtsp-tune", type=str, default="zerolatency",
-                     help="Thermal RTSP libx264 tune; 'none' omits -tune (default: zerolatency)")
-    drn.add_argument("--thermal-rtsp-codec", type=str, default="h264",
-                     choices=["h264", "h265"],
-                     help="Thermal RTSP codec: h264 (libx264) or h265/HEVC (libx265) (default: h264)")
-    drn.add_argument("--thermal-rtsp-width", type=int, default=0,
-                     help="Explicit thermal RTSP output width in px (0=camera width)")
-    drn.add_argument("--thermal-rtsp-height", type=int, default=0,
-                     help="Explicit thermal RTSP output height in px (0=camera height)")
 
-    # ── Utility camera (clone of the wide tracker; clean, no OSD; own SHM + RTSP) ──
-    drn.add_argument("--utility-cam", action=argparse.BooleanOptionalAction, default=False,
-                     help="Enable the utility camera — a clone of the wide tracker feed "
-                          "(clean/no-OSD, own SHM `fpv_utility_cam` + optional RTSP) (default: off)")
-    drn.add_argument("--utility-cam-pitch", type=float, default=-80.0,
-                     help="Utility camera tilt in degrees (default: -80)")
-    drn.add_argument("--utility-cam-roll", type=float, default=0.0,
-                     help="Utility camera twist in degrees (default: 0)")
-    drn.add_argument("--utility-hfov", type=float, default=114.6,
-                     help="Utility camera horizontal FOV in degrees (default: 114.6)")
-    drn.add_argument("--utility-vfov", type=float, default=98.9,
-                     help="Utility camera vertical FOV in degrees (default: 98.9)")
-    drn.add_argument("--utility-cam-width", type=float, default=640,
-                     help="Utility camera output width in px (default: 640)")
-    drn.add_argument("--utility-cam-height", type=float, default=480,
-                     help="Utility camera output height in px (default: 480)")
-    drn.add_argument("--utility-cam-fps", type=int, default=30,
-                     help="Utility camera Gazebo update rate / RTSP framerate (default: 30)")
     drn.add_argument("--gpu-warp", action=argparse.BooleanOptionalAction, default=True,
                      help="Fisheye warp on the GPU inside ShmCameraExportPlugin (the bridge only copies) for warp-mode feeds with supersample 1 and shm transport; --no-gpu-warp = the CPU warp in gz_image_bridge (default: on)")
     drn.add_argument("--ogre-workers", type=int, default=DEFAULT_OGRE_WORKERS,
                      help="Cap OgreNext's scene-manager worker threads in the gz server (stock = one per logical core; every camera render waits on all of them). 2 measured best on a loaded 6c/12t laptop; 0 = stock (default: %(default)s)")
     drn.add_argument("--camera-transport", choices=["shm", "topic"], default="shm",
                      help="How gz_image_bridge receives camera frames: shm = in-process ShmCameraExportPlugin segments (no gz-transport image publish; 2 tracker cams 45 -> 90 fps), topic = legacy gz-transport subscription (default: shm)")
-    drn.add_argument("--utility-supersample", type=int, default=1, choices=[1, 2, 3, 4],
-                     help="Render the utility camera at Nx the configured size; gz_image_bridge area-averages back down (anti-aliasing for sub-pixel geometry). 1=off (default)")
-    drn.add_argument("--utility-principal-offset-x", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +x UP on screen (= toward the drone's aft in the de-twisted view). Exact on warp-capable feeds; ignored (warning) on the native cubemap path (default: 0)")
-    drn.add_argument("--utility-principal-offset-y", type=float, default=0.0,
-                     help="Principal-point offset: lens optical centre relative to the frame centre, OUTPUT px of the de-twisted view, +y RIGHT on screen (default: 0)")
-    drn.add_argument("--utility-fisheye", action=argparse.BooleanOptionalAction, default=True,
-                     help="Render the utility cam as fisheye (wideanglecamera); "
-                          "--no-utility-fisheye makes it rectilinear (default: fisheye)")
     # Per-camera fisheye lens intrinsics (--<cam>-lens-c1/c2/c3/fun); see common.add_lens_args.
     add_lens_args(drn)
-    drn.add_argument("--utility-rtsp", type=str, default=None, metavar="URL",
-                     help="Push the utility feed as H.264 to this RTSP URL "
-                          "(off if unset), e.g. rtsp://127.0.0.1:8554/utility")
-    drn.add_argument("--utility-rtsp-bitrate", type=str, default="4M",
-                     help="Utility RTSP libx264 target/cap bitrate (default: 4M)")
-    drn.add_argument("--utility-rtsp-crf", type=int, default=23,
-                     help="Utility RTSP libx264 CRF 0-51 (lower=better; 0=off/use bitrate), capped by bitrate (default: 23)")
-    drn.add_argument("--utility-rtsp-gop", type=int, default=0,
-                     help="Utility RTSP GOP/keyframe interval in frames; shorter=faster reader startup (0=auto: fps*2) (default: 0)")
-    drn.add_argument("--utility-rtsp-preset", type=str, default="ultrafast",
-                     help="Utility RTSP libx264 preset (default: ultrafast)")
-    drn.add_argument("--utility-rtsp-tune", type=str, default="zerolatency",
-                     help="Utility RTSP libx264 tune; 'none' omits -tune (default: zerolatency)")
-    drn.add_argument("--utility-rtsp-codec", type=str, default="h264",
-                     choices=["h264", "h265"],
-                     help="Utility RTSP codec: h264 (libx264) or h265/HEVC (libx265) (default: h264)")
-    drn.add_argument("--utility-rtsp-width", type=int, default=0,
-                     help="Explicit utility RTSP output width in px (0=camera width)")
-    drn.add_argument("--utility-rtsp-height", type=int, default=0,
-                     help="Explicit utility RTSP output height in px (0=camera height)")
 
     # Backward compatibility: applies to both cameras if explicitly provided.
     drn.add_argument("--cam-width", type=float, default=None,
@@ -1774,7 +1647,7 @@ def main():
                         stderr=subprocess.DEVNULL,
                     )
 
-            # ── Tracker WIDE / NARROW + thermal feeds (clean, no OSD). ──
+            # ── Tracker camera A / B feeds (clean, no OSD). ──
             # Each is gated by its --…-cam toggle inside the shared helper.
             start_tracker_bridges(args, pm)
 

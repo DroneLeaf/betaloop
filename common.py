@@ -954,10 +954,8 @@ def _img_height(width, hfov_deg, vfov_deg, fisheye=False,
 
 # Per-camera fisheye lens intrinsics shared by both launchers (start.py / start_px4.py).
 _LENS_CAMERAS = (
-    ("tracker-wide",   "tracker_wide",   "Wide tracker"),
-    ("tracker-narrow", "tracker_narrow", "Narrow tracker"),
-    ("thermal",        "thermal",        "Thermal"),
-    ("utility",        "utility",        "Utility"),
+    ("tracker-wide",   "tracker_wide",   "Tracker A"),
+    ("tracker-narrow", "tracker_narrow", "Tracker B"),
 )
 
 
@@ -1079,7 +1077,7 @@ def fisheye_warp_params(width, hfov_deg, vfov_deg, c1, c2, c3, fun,
         # A pinhole source degenerates as the covered corner angle grows (the
         # tan blow-up oversamples the edges; >150 deg is impossible). Past
         # this the native cubemap path is the better trade — the 114.6 deg
-        # wide-FOV cams (utility/thermal defaults) land there.
+        # wide-FOV cams land there.
         "ok": src_hfov_deg <= 140.0,
     }
 
@@ -1141,26 +1139,6 @@ def compute_model_vars(
     tracker_narrow_cam_width: int = 640,
     tracker_narrow_cam_fps: int = 30,
     tracker_narrow_fisheye: bool = False,
-    thermal_cam_enabled: bool = False,
-    thermal_cam_pitch: float = -80.0,
-    thermal_cam_roll: float = 0.0,
-    thermal_cam_offset_x_mm: float = 0.0,
-    thermal_cam_offset_y_mm: float = 0.0,
-    thermal_cam_rotation_about_y_deg: float = 0.0,
-    thermal_cam_rotation_about_x_deg: float = 0.0,
-    thermal_hfov_deg: float = 114.6,
-    thermal_vfov_deg: float = 98.9,
-    thermal_cam_width: int = 640,
-    thermal_cam_fps: int = 30,
-    thermal_fisheye: bool = False,
-    utility_cam_enabled: bool = False,
-    utility_cam_pitch: float = -80.0,
-    utility_cam_roll: float = 0.0,
-    utility_hfov_deg: float = 114.6,
-    utility_vfov_deg: float = 98.9,
-    utility_cam_width: int = 640,
-    utility_cam_fps: int = 30,
-    utility_fisheye: bool = True,
     # Fisheye lens custom-function intrinsics (r = c1*f*fun(theta/c2 + c3); f auto via
     # scale_to_hfov). Per fisheye-capable camera; defaults = the prior hardcoded values.
     tracker_wide_lens_c1: float = 1.05,
@@ -1171,14 +1149,6 @@ def compute_model_vars(
     tracker_narrow_lens_c2: float = 4.0,
     tracker_narrow_lens_c3: float = 0.0,
     tracker_narrow_lens_fun: str = "tan",
-    thermal_lens_c1: float = 1.05,
-    thermal_lens_c2: float = 4.0,
-    thermal_lens_c3: float = 0.0,
-    thermal_lens_fun: str = "tan",
-    utility_lens_c1: float = 1.05,
-    utility_lens_c2: float = 4.0,
-    utility_lens_c3: float = 0.0,
-    utility_lens_fun: str = "tan",
     # Supersampling factor per tracker-style feed: the SENSOR renders at
     # factor x the configured width/height and gz_image_bridge area-averages
     # back down to the configured output size (its --out-width/-height are
@@ -1188,8 +1158,6 @@ def compute_model_vars(
     # size as ever. 1 = off (legacy behaviour, byte-identical).
     tracker_wide_supersample: int = 1,
     tracker_narrow_supersample: int = 1,
-    thermal_supersample: int = 1,
-    utility_supersample: int = 1,
     # Principal-point offset per tracker-style feed: where the lens optical
     # axis sits relative to the frame centre, in OUTPUT pixels (+x right,
     # +y down) — a decentred-sensor intrinsic. Exact via the warp path (any
@@ -1200,16 +1168,10 @@ def compute_model_vars(
     tracker_wide_principal_offset_y: float = 0.0,
     tracker_narrow_principal_offset_x: float = 0.0,
     tracker_narrow_principal_offset_y: float = 0.0,
-    thermal_principal_offset_x: float = 0.0,
-    thermal_principal_offset_y: float = 0.0,
-    utility_principal_offset_x: float = 0.0,
-    utility_principal_offset_y: float = 0.0,
     # Output frame heights (the bridge --out-height) — needed to convert the
     # vertical principal offset from output px into unstretched sensor units.
     tracker_wide_cam_height: int = 480,
     tracker_narrow_cam_height: int = 480,
-    thermal_cam_height: int = 480,
-    utility_cam_height: int = 480,
     # ShmCameraExportPlugin is emitted into the model only in shm transport mode:
     # it RENDERS the cameras itself (gz-sensors skips un-subscribed cameras), so
     # pairing it with topic-mode bridges would render everything twice.
@@ -1247,8 +1209,6 @@ def compute_model_vars(
     # byte-identical.
     tracker_wide_cam_roll = -tracker_wide_cam_roll + 0.0
     tracker_narrow_cam_roll = -tracker_narrow_cam_roll + 0.0
-    thermal_cam_roll = -thermal_cam_roll + 0.0
-    utility_cam_roll = -utility_cam_roll + 0.0
     # Tracker-style cams: the pose rpy is the NOMINAL mount composed with the
     # sensor-seating misalignment (rot-about-y then rot-about-x, applied after
     # tilt/twist in the mounted frame — see _cam_mount_rpy). Zero misalignment
@@ -1287,27 +1247,6 @@ def compute_model_vars(
         fisheye=tracker_narrow_fisheye, c2=tracker_narrow_lens_c2,
         c3=tracker_narrow_lens_c3, fun=tracker_narrow_lens_fun)
 
-    # Thermal: optional sensor (fisheye/rectilinear per thermal_fisheye); white-hot downstream.
-    (thermal_cam_roll_rad, thermal_cam_pitch_rad,
-     thermal_cam_yaw_rad) = _cam_mount_rpy(
-        thermal_cam_pitch, thermal_cam_roll,
-        thermal_cam_rotation_about_y_deg, thermal_cam_rotation_about_x_deg)
-    thermal_hfov_rad = math.radians(thermal_hfov_deg)
-    thermal_img_width = max(64, int(thermal_cam_width)) * _ss(thermal_supersample)
-    thermal_img_height = _img_height(
-        thermal_img_width, thermal_hfov_deg, thermal_vfov_deg,
-        fisheye=thermal_fisheye, c2=thermal_lens_c2,
-        c3=thermal_lens_c3, fun=thermal_lens_fun)
-
-    # Utility camera: clone of the wide tracker (fisheye/rectilinear per utility_fisheye).
-    utility_cam_pitch_rad = math.radians(utility_cam_pitch)
-    utility_cam_roll_rad = math.radians(utility_cam_roll)
-    utility_hfov_rad = math.radians(utility_hfov_deg)
-    utility_img_width = max(64, int(utility_cam_width)) * _ss(utility_supersample)
-    utility_img_height = _img_height(
-        utility_img_width, utility_hfov_deg, utility_vfov_deg,
-        fisheye=utility_fisheye, c2=utility_lens_c2,
-        c3=utility_lens_c3, fun=utility_lens_fun)
 
     # Fisheye + supersample >= 2 → WARP MODE: the sensor becomes a plain
     # rectilinear camera at the warp-source geometry (gz renders that at any
@@ -1336,7 +1275,7 @@ def compute_model_vars(
                                   out_h=tracker_wide_cam_height)
     if _wp is not None and not _wp["ok"] and (
             tracker_wide_principal_offset_x or tracker_wide_principal_offset_y):
-        log.warning("Wide tracker: principal-point offset IGNORED — FOV too wide "
+        log.warning("Tracker A: principal-point offset IGNORED — FOV too wide "
                     "for the warp path (native cubemap has no such input)")
     if _wp is not None and _wp["ok"]:
         if gpu_warp_applies(gpu_warp, camera_shm_export, tracker_wide_supersample):
@@ -1349,7 +1288,7 @@ def compute_model_vars(
         tracker_wide_img_height = _wp["src_base_h"] * _ss(tracker_wide_supersample)
         tracker_wide_hfov_rad = math.radians(_wp["src_hfov_deg"])
         tracker_wide_fisheye = False
-        log.info("Wide tracker: fisheye WARP mode (src %dx%d @ %.1f°)",
+        log.info("Tracker A: fisheye WARP mode (src %dx%d @ %.1f°)",
                  tracker_wide_img_width, tracker_wide_img_height, _wp["src_hfov_deg"])
     _wp = None
     _ppx, _ppy = principal_offset_to_sensor(
@@ -1370,7 +1309,7 @@ def compute_model_vars(
                                   out_h=tracker_narrow_cam_height)
     if _wp is not None and not _wp["ok"] and (
             tracker_narrow_principal_offset_x or tracker_narrow_principal_offset_y):
-        log.warning("Narrow tracker: principal-point offset IGNORED — FOV too wide "
+        log.warning("Tracker B: principal-point offset IGNORED — FOV too wide "
                     "for the warp path (native cubemap has no such input)")
     if _wp is not None and _wp["ok"]:
         if gpu_warp_applies(gpu_warp, camera_shm_export, tracker_narrow_supersample):
@@ -1383,76 +1322,8 @@ def compute_model_vars(
         tracker_narrow_img_height = _wp["src_base_h"] * _ss(tracker_narrow_supersample)
         tracker_narrow_hfov_rad = math.radians(_wp["src_hfov_deg"])
         tracker_narrow_fisheye = False
-        log.info("Narrow tracker: fisheye WARP mode (src %dx%d @ %.1f°)",
+        log.info("Tracker B: fisheye WARP mode (src %dx%d @ %.1f°)",
                  tracker_narrow_img_width, tracker_narrow_img_height, _wp["src_hfov_deg"])
-    _wp = None
-    _ppx, _ppy = principal_offset_to_sensor(
-        thermal_principal_offset_x, thermal_principal_offset_y, thermal_cam_roll)
-    if thermal_fisheye:
-        _wp = fisheye_warp_params(max(64, int(thermal_cam_width)),
-                                  thermal_hfov_deg, thermal_vfov_deg,
-                                  thermal_lens_c1, thermal_lens_c2,
-                                  thermal_lens_c3, thermal_lens_fun,
-                                  pp_dx=_ppx, pp_dy=_ppy,
-                                  out_h=thermal_cam_height)
-    elif thermal_principal_offset_x or thermal_principal_offset_y:
-        # rectilinear + principal offset: exact via the warp's pinhole lens
-        _wp = fisheye_warp_params(max(64, int(thermal_cam_width)),
-                                  thermal_hfov_deg, thermal_vfov_deg,
-                                  1.0, 1.0, 0.0, "tan",
-                                  pp_dx=_ppx, pp_dy=_ppy,
-                                  out_h=thermal_cam_height)
-    if _wp is not None and not _wp["ok"] and (
-            thermal_principal_offset_x or thermal_principal_offset_y):
-        log.warning("Thermal: principal-point offset IGNORED — FOV too wide "
-                    "for the warp path (native cubemap has no such input)")
-    if _wp is not None and _wp["ok"]:
-        if gpu_warp_applies(gpu_warp, camera_shm_export, thermal_supersample):
-            _lens = ((thermal_lens_c1, thermal_lens_c2, thermal_lens_c3, sanitize_lens_fun(thermal_lens_fun))
-                     if thermal_fisheye else (1.0, 1.0, 0.0, "tan"))
-            _shm_warp.append({"sensor": "fpv_thermal_cam",
-                               "out_w": max(64, int(thermal_cam_width)), "out_h": int(thermal_cam_height),
-                               "spec": warp_spec_string(*_lens, thermal_hfov_deg, _wp, _ppx, _ppy)})
-        thermal_img_width = _wp["src_base_w"] * _ss(thermal_supersample)
-        thermal_img_height = _wp["src_base_h"] * _ss(thermal_supersample)
-        thermal_hfov_rad = math.radians(_wp["src_hfov_deg"])
-        thermal_fisheye = False
-        log.info("Thermal: fisheye WARP mode (src %dx%d @ %.1f°)",
-                 thermal_img_width, thermal_img_height, _wp["src_hfov_deg"])
-    _wp = None
-    _ppx, _ppy = principal_offset_to_sensor(
-        utility_principal_offset_x, utility_principal_offset_y, utility_cam_roll)
-    if utility_fisheye:
-        _wp = fisheye_warp_params(max(64, int(utility_cam_width)),
-                                  utility_hfov_deg, utility_vfov_deg,
-                                  utility_lens_c1, utility_lens_c2,
-                                  utility_lens_c3, utility_lens_fun,
-                                  pp_dx=_ppx, pp_dy=_ppy,
-                                  out_h=utility_cam_height)
-    elif utility_principal_offset_x or utility_principal_offset_y:
-        # rectilinear + principal offset: exact via the warp's pinhole lens
-        _wp = fisheye_warp_params(max(64, int(utility_cam_width)),
-                                  utility_hfov_deg, utility_vfov_deg,
-                                  1.0, 1.0, 0.0, "tan",
-                                  pp_dx=_ppx, pp_dy=_ppy,
-                                  out_h=utility_cam_height)
-    if _wp is not None and not _wp["ok"] and (
-            utility_principal_offset_x or utility_principal_offset_y):
-        log.warning("Utility: principal-point offset IGNORED — FOV too wide "
-                    "for the warp path (native cubemap has no such input)")
-    if _wp is not None and _wp["ok"]:
-        if gpu_warp_applies(gpu_warp, camera_shm_export, utility_supersample):
-            _lens = ((utility_lens_c1, utility_lens_c2, utility_lens_c3, sanitize_lens_fun(utility_lens_fun))
-                     if utility_fisheye else (1.0, 1.0, 0.0, "tan"))
-            _shm_warp.append({"sensor": "fpv_utility_cam",
-                               "out_w": max(64, int(utility_cam_width)), "out_h": int(utility_cam_height),
-                               "spec": warp_spec_string(*_lens, utility_hfov_deg, _wp, _ppx, _ppy)})
-        utility_img_width = _wp["src_base_w"] * _ss(utility_supersample)
-        utility_img_height = _wp["src_base_h"] * _ss(utility_supersample)
-        utility_hfov_rad = math.radians(_wp["src_hfov_deg"])
-        utility_fisheye = False
-        log.info("Utility: fisheye WARP mode (src %dx%d @ %.1f°)",
-                 utility_img_width, utility_img_height, _wp["src_hfov_deg"])
 
     def _env_texture_size(width, hfov_deg):
         """Cubemap face size for a wideanglecamera (fisheye) feed.
@@ -1516,27 +1387,6 @@ def compute_model_vars(
         "tracker_narrow_img_height": tracker_narrow_img_height,
         "tracker_narrow_cam_fps": max(1, int(tracker_narrow_cam_fps)),
         "tracker_narrow_fisheye": bool(tracker_narrow_fisheye),
-        # Thermal camera (rectilinear by default; thermal_fisheye), white-hot downstream
-        "thermal_cam_enabled": bool(thermal_cam_enabled),
-        "thermal_cam_pitch_rad": thermal_cam_pitch_rad,
-        "thermal_cam_roll_rad": thermal_cam_roll_rad,
-        "thermal_cam_yaw_rad": thermal_cam_yaw_rad,
-        "thermal_cam_x": -thermal_cam_offset_x_mm / 1000.0 + 0.0,  # sign empirical, see _cam_mount_rpy
-        "thermal_cam_y": -thermal_cam_offset_y_mm / 1000.0 + 0.0,  # +0.0 kills -0.0
-        "thermal_hfov_rad": thermal_hfov_rad,
-        "thermal_img_width": thermal_img_width,
-        "thermal_img_height": thermal_img_height,
-        "thermal_cam_fps": max(1, int(thermal_cam_fps)),
-        "thermal_fisheye": bool(thermal_fisheye),
-        # Utility camera (clone of wide tracker; fisheye by default; utility_fisheye)
-        "utility_cam_enabled": bool(utility_cam_enabled),
-        "utility_cam_pitch_rad": utility_cam_pitch_rad,
-        "utility_cam_roll_rad": utility_cam_roll_rad,
-        "utility_hfov_rad": utility_hfov_rad,
-        "utility_img_width": utility_img_width,
-        "utility_img_height": utility_img_height,
-        "utility_cam_fps": max(1, int(utility_cam_fps)),
-        "utility_fisheye": bool(utility_fisheye),
         # Fisheye lens custom-function intrinsics (only used when *_fisheye is on)
         "tracker_wide_lens_c1": float(tracker_wide_lens_c1),
         "tracker_wide_lens_c2": float(tracker_wide_lens_c2),
@@ -1546,23 +1396,11 @@ def compute_model_vars(
         "tracker_narrow_lens_c2": float(tracker_narrow_lens_c2),
         "tracker_narrow_lens_c3": float(tracker_narrow_lens_c3),
         "tracker_narrow_lens_fun": sanitize_lens_fun(tracker_narrow_lens_fun),
-        "thermal_lens_c1": float(thermal_lens_c1),
-        "thermal_lens_c2": float(thermal_lens_c2),
-        "thermal_lens_c3": float(thermal_lens_c3),
-        "thermal_lens_fun": sanitize_lens_fun(thermal_lens_fun),
-        "utility_lens_c1": float(utility_lens_c1),
-        "utility_lens_c2": float(utility_lens_c2),
-        "utility_lens_c3": float(utility_lens_c3),
-        "utility_lens_fun": sanitize_lens_fun(utility_lens_fun),
         # Cubemap face size per fisheye feed (matches each output's px/deg)
         "tracker_wide_env_texture_size": _env_texture_size(
             tracker_wide_img_width, tracker_wide_hfov_deg),
         "tracker_narrow_env_texture_size": _env_texture_size(
             tracker_narrow_img_width, tracker_narrow_hfov_deg),
-        "thermal_env_texture_size": _env_texture_size(
-            thermal_img_width, thermal_hfov_deg),
-        "utility_env_texture_size": _env_texture_size(
-            utility_img_width, utility_hfov_deg),
         # Chase camera — rectilinear, 3rd-person
         "chase_cam_enabled": bool(chase_cam_enabled),
         "gimbal_enabled": bool(gimbal_enabled),
@@ -1582,11 +1420,10 @@ def compute_model_vars(
 
     log.info("CTW=%.1f mass=%.3fkg Ixx=%.6f Iyy=%.6f Izz=%.6f standoff=%.3fm cam_pitch=%.1f°",
              _ctw, mass, ixx, iyy, izz, _standoff, cam_pitch)
-    log.info("Cameras: pilot=%s wide=%s narrow=%s thermal=%s utility=%s chase=%s",
+    log.info("Cameras: pilot=%s A=%s B=%s chase=%s",
              pilot_cam_enabled, tracker_wide_cam_enabled, tracker_narrow_enabled,
-             thermal_cam_enabled, utility_cam_enabled, chase_cam_enabled)
-    log.info("Fisheye: wide=%s narrow=%s thermal=%s utility=%s",
-             tracker_wide_fisheye, tracker_narrow_fisheye, thermal_fisheye, utility_fisheye)
+             chase_cam_enabled)
+    log.info("Fisheye: A=%s B=%s", tracker_wide_fisheye, tracker_narrow_fisheye)
     log.info("Camera source sizes: FPV %dx%d, wide %dx%d, narrow %dx%d",
              fpv_img_width, fpv_img_height, tracker_wide_img_width, tracker_wide_img_height,
              tracker_narrow_img_width, tracker_narrow_img_height)
@@ -1612,8 +1449,8 @@ def camera_visualization_step(args) -> float:
     """
     rates = [float(getattr(args, key, 0) or 0) for key, enabled in (
         ("fpv_cam_fps", "pilot_cam"), ("tracker_wide_cam_fps", "tracker_wide_cam"),
-        ("tracker_narrow_cam_fps", "tracker_narrow_cam"), ("thermal_cam_fps", "thermal_cam"),
-        ("utility_cam_fps", "utility_cam")) if getattr(args, enabled, False)]
+        ("tracker_narrow_cam_fps", "tracker_narrow_cam"))
+        if getattr(args, enabled, False)]
     rates = [rate for rate in rates if math.isfinite(rate) and rate > 0]
     return min(max(1.0 / max(rates), 1.0 / 2000), 1.0 / 30) if rates else 0.004
 
@@ -2612,8 +2449,8 @@ def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
                           rtsp_suffix=""):
     """Spawn the optional clean (no-OSD) tracker feeds — shared by BF + PX4 stacks.
 
-    Spawns a gz_image_bridge per enabled sensor: the wide and narrow tracker
-    cameras and the white-hot thermal camera (each fisheye or rectilinear).
+    Spawns a gz_image_bridge per enabled sensor: tracker cameras A and B
+    (each fisheye or rectilinear, each optionally styled white-hot thermal).
     Each is gated by its ``--…-cam`` toggle; missing topics are skipped, not fatal.
 
     Fleet mode passes ``model`` (drone_<id>) + ``gz_world``: topics are built
@@ -2629,16 +2466,17 @@ def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
     model_hint = getattr(args, "topic_model_hint", TOPIC_MODEL_HINT_DEFAULT)
     disp = "--no-display" if (model or getattr(args, "no_display", False)) else "--display"
 
-    # (attr-name, sensor name_hint, extra bridge flags, rtsp prefix, label)
+    # (attr-name, sensor name_hint, rtsp prefix, label)
     feeds = [
-        ("tracker_wide_cam",   "fpv_tracker_wide_cam",   [],            "tracker_wide",   "Wide tracker"),
-        ("tracker_narrow_cam", "fpv_tracker_narrow_cam", [],            "tracker_narrow", "Narrow tracker"),
-        ("thermal_cam",        "fpv_thermal_cam",        ["--thermal"], "thermal",        "Thermal"),
-        ("utility_cam",        "fpv_utility_cam",        [],            "utility",        "Utility"),
+        ("tracker_wide_cam",   "fpv_tracker_wide_cam",   "tracker_wide",   "Tracker A"),
+        ("tracker_narrow_cam", "fpv_tracker_narrow_cam", "tracker_narrow", "Tracker B"),
     ]
-    for enable_attr, name_hint, extra_flags, rp, label in feeds:
+    for enable_attr, name_hint, rp, label in feeds:
         if not getattr(args, enable_attr, False):
             continue
+        # Thermal look = the bridge's white-hot recolour of this camera's frames
+        # (SHM, RTSP and display alike); per camera, off by default.
+        extra_flags = ["--thermal"] if getattr(args, f"{rp}_thermal", False) else []
         if model:
             topic = fleet_camera_topic(gz_world, model, name_hint, camera_link(args))
         else:
