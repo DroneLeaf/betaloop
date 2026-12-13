@@ -39,11 +39,18 @@ _DASHBOARD_BUILD = ('[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"; '
 _LAUNCHER_DASHBOARD_BUILD = ('[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"; '
                              f'cd "{DASHBOARD_DIR}" && npx ng build leaf-launcher-controller-dashboard')
 _LAUNCHER_APP = "projects/leaf-launcher-controller-dashboard/src"
+# The fleet LAMPS' dashboard: the workspace's lamp app
+# (projects/leaf-lamp-controller-dashboard → www-lamp), same shared src/.
+_LAMP_DASHBOARD_BUILD = ('[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"; '
+                         f'cd "{DASHBOARD_DIR}" && npx ng build leaf-lamp-controller-dashboard')
+_LAMP_APP = "projects/leaf-lamp-controller-dashboard/src"
 
 # (artifact, source globs, rebuild command[, base dir, tag]) — paths relative to
 # REPO_ROOT unless a base dir is given. Tagged checks only run when asked for
 # (stale_builds(include=…)): "dashboard" matters only to a fleet with
-# per-drone dashboards, "launcher-dashboard" to one with per-launcher ones.
+# per-drone dashboards, "launcher-dashboard" to one with per-launcher ones,
+# "lamp-dashboard" to one with lamps and per-lamp dashboards (skipped while the
+# lamp app's sources are absent from the checkout).
 CHECKS = (
     (f"{_PLUGINS}/build/libShmCameraExportPlugin.so",
      (f"{_PLUGINS}/ShmCameraExportPlugin.cc", f"{_PLUGINS}/Recovery*.hh"), _PLUGINS_BUILD),
@@ -68,6 +75,10 @@ CHECKS = (
      tuple(f"{root}/**/*.{ext}" for root in (_LAUNCHER_APP, "src")
            for ext in ("ts", "html", "scss", "json")),
      _LAUNCHER_DASHBOARD_BUILD, DASHBOARD_DIR, "launcher-dashboard"),
+    ("www-lamp/index.html",
+     tuple(f"{root}/**/*.{ext}" for root in (_LAMP_APP, "src")
+           for ext in ("ts", "html", "scss", "json")),
+     _LAMP_DASHBOARD_BUILD, DASHBOARD_DIR, "lamp-dashboard"),
 )
 
 
@@ -94,7 +105,7 @@ def stale_builds(root: Path | str = REPO_ROOT, include=()) -> list[dict]:
     `root`, or absolute for an external project). Empty list = everything is
     built and current. Artifacts whose sources are absent (a checkout without
     that submodule/project) are skipped, and so are tagged checks not in
-    `include` (e.g. "dashboard", "launcher-dashboard")."""
+    `include` (e.g. "dashboard", "launcher-dashboard", "lamp-dashboard")."""
     root = Path(root)
     out = []
     for check in CHECKS:

@@ -1442,15 +1442,17 @@ DEFAULT_TARGET_ALTITUDE = {
 }
 
 
-def camera_visualization_step(args) -> float:
+def camera_visualization_step(args, extra_rates=()) -> float:
     """Pace the visual-only world from enabled camera rates (30–2000 Hz).
 
     This does not change the independent 250 Hz Simulink dynamics clock.
+    ``extra_rates``: cameras outside the drone's args (a fleet's lamps).
     """
     rates = [float(getattr(args, key, 0) or 0) for key, enabled in (
         ("fpv_cam_fps", "pilot_cam"), ("tracker_wide_cam_fps", "tracker_wide_cam"),
         ("tracker_narrow_cam_fps", "tracker_narrow_cam"))
         if getattr(args, enabled, False)]
+    rates += [float(r) for r in extra_rates]
     rates = [rate for rate in rates if math.isfinite(rate) and rate > 0]
     return min(max(1.0 / max(rates), 1.0 / 2000), 1.0 / 30) if rates else 0.004
 
@@ -1759,6 +1761,153 @@ def render_fleet_models(drone: str, model_vars: dict, world_vars: dict, spec: di
     world_vars["fleet_pedestals"] = pedestals
     log.info("Fleet: %d drones on %d launchers -> %s", len(drones), len(pedestals),
              os.path.relpath(FLEET_MODELS_DIR, AEROLOOP_HOME))
+
+
+# ── Lamps (fleet units: fixed pan/tilt camera heads) ──────────────────────────
+# A lamp (drone_stack compose.lamp.yml) carries ONE camera on a pan/tilt head;
+# its container's head process (fake_launcher.py with a pose sink) sends the
+# model pose + the two joint angles to the model's ExternalPosePlugin port.
+# The sensor keeps the drones' internal name on purpose (the lamp's DB source
+# row, leaf-tracker and the ground station reuse the wide-tracker plumbing).
+LAMP_VIS_TEMPLATE = os.path.join(AEROLOOP_HOME, "models", "lamp_vis", "model.sdf.j2")
+LAMP_SENSOR = "fpv_tracker_wide_cam"
+LAMP_CAMERA_LINK = "lamp_tilt_link"
+MAX_LAMPS = 10
+# Optics presets (key -> HFOV, VFOV deg): a MIRROR of leaf-sim-ui's
+# _FOV_PRESETS (ui/screens/settings.py), for fleet files written by hand.
+# SimControl's runtime file also carries the resolved hfov_deg / vfov_deg,
+# which win, so its list stays the authority there.
+LAMP_FOV_PRESETS = {
+    "stock": (88.00, 47.00),
+    "6mm": (56.10, 30.54),
+    "8mm": (45.00, 24.96),
+    "12mm": (29.26, 16.36),
+    "16mm": (22.02, 12.36),
+}
+# The lamp camera's lens: Gazebo's custom-function model r = c1*f*fun(theta/c2 + c3),
+# EQUIDISTANT — exactly the sitl-lamp DB profile's source row
+# (config-leaf_tracker_sources camera_intrinsics {model: gazebo, lens: {c1 1,
+# c2 1, c3 0, fun id}}), i.e. the drones' wide tracker lens. leaf-tracker and
+# the ground station compute angles from that row, so the render must match it.
+LAMP_LENS = (1.0, 1.0, 0.0, "id")
+# camera_twist_deg: the camera is mounted ROLLED about its optical axis, like
+# the drones' tracker cameras (operator / DB sign = the de-twist rotation; the
+# physical SDF roll is its negation, as compute_model_vars does). -90 is the
+# sitl-lamp profile's source-row value, and leaf-tracker's detector needs a
+# +-90 mount (its folded-transpose model refuses 0). So HFOV / width are along
+# the sensor's long side, which is VERTICAL in the world: the upright view is
+# height x width (portrait), VFOV wide.
+LAMP_DEFAULTS = {"height_m": 2.0, "mount_heading_deg": 90.0, "fov_preset": "stock",
+                 "width": 854, "height": 480, "fps": 30, "zero_elev_deg": 0.0,
+                 "camera_twist_deg": -90.0}
+
+
+def lamp_optics(lamp: dict) -> dict:
+    """A lamp's camera: {hfov_deg, vfov_deg, width, height, fps} from its fleet
+    entry — explicit hfov_deg / vfov_deg, else its fov_preset. The lens is
+    LAMP_LENS (equidistant fisheye, like a drone's wide tracker camera),
+    rendered through the fisheye-warp path (a rectilinear sensor + the warp in
+    ShmCameraExportPlugin or gz_image_bridge), which delivers width x height
+    with the true HFOV / VFOV. Raises ValueError on an unknown preset, bad
+    numbers, or a FOV too wide for the warp path."""
+    preset = str(lamp.get("fov_preset") or LAMP_DEFAULTS["fov_preset"])
+    if lamp.get("hfov_deg") is not None and lamp.get("vfov_deg") is not None:
+        hfov, vfov = float(lamp["hfov_deg"]), float(lamp["vfov_deg"])
+    elif preset in LAMP_FOV_PRESETS:
+        hfov, vfov = LAMP_FOV_PRESETS[preset]
+    else:
+        raise ValueError(f"unknown fov_preset {preset!r} (one of "
+                         f"{', '.join(LAMP_FOV_PRESETS)}; or give hfov_deg + vfov_deg)")
+    width = int(lamp.get("width") or LAMP_DEFAULTS["width"])
+    height = int(lamp.get("height") or LAMP_DEFAULTS["height"])
+    fps = int(lamp.get("fps") or LAMP_DEFAULTS["fps"])
+    if not (1.0 <= hfov <= 150.0 and 1.0 <= vfov <= 150.0):
+        raise ValueError(f"FOV {hfov:g} x {vfov:g} deg is outside 1..150")
+    if not (64 <= width <= 4096 and 64 <= height <= 4096):
+        raise ValueError(f"image size {width}x{height} is outside 64..4096")
+    if not 1 <= fps <= 2000:
+        raise ValueError(f"fps {fps} is outside 1..2000")
+    if not fisheye_warp_params(width, hfov, vfov, *LAMP_LENS, out_h=height)["ok"]:
+        # the native wideanglecamera fallback is not exported to SHM
+        raise ValueError(f"FOV {hfov:g} x {vfov:g} deg is too wide for the lamp camera "
+                         "(its fisheye is warped from a pinhole source of at most 140 deg)")
+    twist = float(lamp.get("camera_twist_deg", LAMP_DEFAULTS["camera_twist_deg"]))
+    if twist not in (-90.0, 90.0):
+        raise ValueError(f"camera_twist_deg {twist:g}: must be -90 or 90 (leaf-tracker's "
+                         "detector needs a +-90 degree camera mount)")
+    return {"hfov_deg": hfov, "vfov_deg": vfov, "width": width, "height": height, "fps": fps,
+            "camera_twist_deg": twist}
+
+
+def render_fleet_lamps(world_vars: dict, spec: dict, camera_shm_export: bool = True,
+                       gpu_warp: bool = True) -> None:
+    """Render one copy of the lamp model per lamp of the world spec (its pose
+    port and optics live inside the model) into models_fleet/lamp_<id>/ and put
+    them into world_vars["fleet_lamps"] for the world template. No lamps =
+    nothing rendered and no world variable (renders byte-identical)."""
+    lamps = spec.get("lamps") or []
+    if not lamps:
+        return
+    from jinja2 import Environment, FileSystemLoader
+    vis_dir = os.path.dirname(LAMP_VIS_TEMPLATE)
+    tmpl = Environment(loader=FileSystemLoader(vis_dir), keep_trailing_newline=True
+                       ).get_template(os.path.basename(LAMP_VIS_TEMPLATE))
+    os.makedirs(FLEET_MODELS_DIR, exist_ok=True)
+    out = []
+    for l in lamps:
+        o = lamp_optics(l)
+        h = float(l["z"])
+        # Fisheye WARP mode, as compute_model_vars does for a drone feed: the
+        # sensor is the pinhole source; the warp (same spec string) runs in the
+        # export plugin (GPU) or in the bridge — start_lamp_bridges gates on
+        # the SAME gpu_warp_applies.
+        wp = fisheye_warp_params(o["width"], o["hfov_deg"], o["vfov_deg"], *LAMP_LENS,
+                                 out_h=o["height"])
+        warps = []
+        if gpu_warp_applies(gpu_warp, camera_shm_export, 1):
+            warps.append({"sensor": LAMP_SENSOR, "out_w": o["width"], "out_h": o["height"],
+                          "spec": warp_spec_string(*LAMP_LENS, o["hfov_deg"], wp, 0.0, 0.0)})
+        out_dir = os.path.join(FLEET_MODELS_DIR, l["name"])
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, "model.sdf"), "w") as f:
+            f.write(tmpl.render(
+                pose_port=int(l["pose_port"]), lamp_height=h,
+                mast_length=max(0.05, h - 0.10),
+                lamp_hfov_rad=math.radians(wp["src_hfov_deg"]),
+                lamp_img_width=wp["src_base_w"], lamp_img_height=wp["src_base_h"],
+                lamp_cam_roll_rad=math.radians(-o["camera_twist_deg"]) + 0.0,
+                lamp_cam_fps=o["fps"], camera_shm_export=bool(camera_shm_export),
+                shm_warp=warps))
+        shutil.copyfile(os.path.join(vis_dir, "model.config"),
+                        os.path.join(out_dir, "model.config"))
+        out.append({"name": l["name"], "uri": "file://" + out_dir,
+                    "x": float(l["x"]), "y": float(l["y"]), "z": h, "yaw": float(l["yaw"])})
+    world_vars["fleet_lamps"] = out
+    log.info("Fleet: %d lamp(s) -> %s", len(out), os.path.relpath(FLEET_MODELS_DIR, AEROLOOP_HOME))
+
+
+def start_lamp_bridges(args, pm, lamps: list, gz_world: str) -> None:
+    """One gz_image_bridge per lamp: its raw SHM segment
+    (/gz_cam_lamp_<id>_fpv_tracker_wide_cam_raw) -> /dev/shm/gz_cam_lamp_<id>_
+    fpv_tracker_wide_cam, at the lamp's OWN size and optics
+    (start_tracker_bridges reads one set of per-feed args, so each lamp gets
+    its own). Transport / no-video / GPU warp follow the launcher's args (the
+    bridge warps itself when the plugin does not); never RTSP."""
+    import argparse
+    for l in lamps:
+        o = lamp_optics(l)
+        ns = argparse.Namespace(
+            no_video=getattr(args, "no_video", False),
+            camera_transport=getattr(args, "camera_transport", "shm"),
+            gpu_warp=getattr(args, "gpu_warp", True),
+            tracker_wide_cam=True, tracker_narrow_cam=False,
+            tracker_wide_cam_width=o["width"], tracker_wide_cam_height=o["height"],
+            tracker_wide_hfov=o["hfov_deg"], tracker_wide_vfov=o["vfov_deg"],
+            tracker_wide_cam_fps=o["fps"], tracker_wide_fisheye=True,
+            tracker_wide_lens_c1=LAMP_LENS[0], tracker_wide_lens_c2=LAMP_LENS[1],
+            tracker_wide_lens_c3=LAMP_LENS[2], tracker_wide_lens_fun=LAMP_LENS[3])
+        start_tracker_bridges(ns, pm, model=l["name"], gz_world=gz_world,
+                              link=LAMP_CAMERA_LINK)
 
 
 def start_udp_fanout(stop: threading.Event, listen_port: int, dests: list,
@@ -2356,8 +2505,22 @@ def sensor_errors_from(values: dict | None) -> dict:
     return out
 
 
+SENSOR_ERRORS_ENABLED_KEY = "sensor_errors_enabled"
+
+
+def sensor_errors_enabled(values: dict | None) -> bool:
+    """The SENSOR ERRORS master switch: False only when the settings say so
+    (a missing key = on, so older stores and fleet blocks behave as before).
+    Off = exact sensors — no noise, no bias, no GPS / baro delay — with every
+    typed value kept."""
+    return bool((values or {}).get(SENSOR_ERRORS_ENABLED_KEY, True))
+
+
 def sensor_errors_active(values: dict | None) -> bool:
-    """True when any error source or the baro delay is on (a seed alone is not)."""
+    """True when any error source or the baro delay is on (a seed alone is
+    not) and the master switch is not off."""
+    if not sensor_errors_enabled(values):
+        return False
     v = sensor_errors_from(values)
     return any(v[f"{src}_{f}"] > 0.0 for src, _l, _u in SENSOR_NOISE_SOURCES
                for f in ("noise", "rw")) or v[SENSOR_BARO_DELAY_KEY] > 0.0
@@ -2367,9 +2530,9 @@ def sensor_error_args(values: dict | None, seed_offset: int = 0) -> list:
     """bf_sim_bridge / start.py argv for the non-zero sensor errors ([] when
     off). `seed_offset` (fleet: the drone id) gives every drone its own noise
     under one fixed seed; a seed of 0 stays 0 = the bridge draws a fresh one."""
-    v = sensor_errors_from(values)
-    if not sensor_errors_active(v):
+    if not sensor_errors_active(values):   # the settings, not their clamped copy: the master switch rides in them
         return []
+    v = sensor_errors_from(values)
     args = []
     for src, _l, _u in SENSOR_NOISE_SOURCES:
         for f in SENSOR_NOISE_FIELDS:
@@ -2446,7 +2609,7 @@ def fleet_camera_topic(gz_world: str, model: str, sensor: str, link: str = "base
 
 
 def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
-                          rtsp_suffix=""):
+                          rtsp_suffix="", link=None):
     """Spawn the optional clean (no-OSD) tracker feeds — shared by BF + PX4 stacks.
 
     Spawns a gz_image_bridge per enabled sensor: tracker cameras A and B
@@ -2455,7 +2618,8 @@ def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
 
     Fleet mode passes ``model`` (drone_<id>) + ``gz_world``: topics are built
     explicitly, bridges run headless, and RTSP URLs get ``rtsp_suffix``
-    appended so every drone's feed has its own path.
+    appended so every drone's feed has its own path. ``link`` names the link
+    that carries the sensor when it is not the drone's (a lamp's tilt link).
     """
     if getattr(args, "no_video", False):
         return
@@ -2478,7 +2642,7 @@ def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
         # (SHM, RTSP and display alike); per camera, off by default.
         extra_flags = ["--thermal"] if getattr(args, f"{rp}_thermal", False) else []
         if model:
-            topic = fleet_camera_topic(gz_world, model, name_hint, camera_link(args))
+            topic = fleet_camera_topic(gz_world, model, name_hint, link or camera_link(args))
         else:
             log.info("Discovering %s camera topic …", label.lower())
             topic = discover_camera_topic(name_hint=name_hint, timeout=30, model_hint=model_hint)

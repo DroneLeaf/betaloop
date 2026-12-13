@@ -80,6 +80,9 @@ from common import (
     render_template,
     render_vis_templates,
     render_fleet_models,
+    render_fleet_lamps,
+    start_lamp_bridges,
+    lamp_optics,
     start_udp_fanout,
     fleet_camera_topic,
     camera_link,
@@ -269,7 +272,9 @@ def _render_all_templates(drone, world_name, args):
              model_vars["standoff_height"], args.cam_pitch)
 
     # ── World variables (shared helper) ──
-    _sim_step = camera_visualization_step(args)
+    # A fleet's lamps render in the same world: their camera rates pace it too.
+    _lamps = (getattr(args, "fleet_spec", None) or {}).get("lamps") or []
+    _sim_step = camera_visualization_step(args, [lamp_optics(l)["fps"] for l in _lamps])
     world_vars = compute_world_vars(
         drone, world_name,
         target_altitude=args.target_altitude,
@@ -311,6 +316,9 @@ def _render_all_templates(drone, world_name, args):
 
     if getattr(args, "fleet_spec", None):
         render_fleet_models(drone, model_vars, world_vars, args.fleet_spec)
+        render_fleet_lamps(world_vars, args.fleet_spec,
+                           camera_shm_export=(getattr(args, "camera_transport", "shm") == "shm"),
+                           gpu_warp=getattr(args, "gpu_warp", True))
     L = getattr(args, "single_spec", None)
     if L:
         # The drone rides its launcher: pedestal at the pivot (a driven rig's
@@ -1326,6 +1334,9 @@ def main():
         # ports. The world side only relays the target ground truth to every
         # drone's sitl_redis_bridge.
         mirror = [(d["ip"], TARGET_MIRROR_PORT) for d in args.fleet_spec["drones"]]
+        # Lamps get the target ground truth too (parity with the drones).
+        lamps = args.fleet_spec.get("lamps") or []
+        mirror += [(l["ip"], TARGET_MIRROR_PORT) for l in lamps]
         for hp in args.fleet_target_mirror or []:
             # Extra copies for host-side consumers (e.g. a host
             # sitl_redis_bridge emitting the target as MAVLink for the GS):
@@ -1351,6 +1362,9 @@ def main():
         for d in args.fleet_spec["drones"]:
             print("    %-10s %-15s pose:%d rotors:%d  at E=%.2f N=%.2f" % (
                 d["name"], d["ip"], d["pose_port"], d["rotor_port"], d["x"], d["y"]))
+        for l in lamps:
+            print("    %-10s %-15s pose:%d  at E=%.2f N=%.2f, pivot %.2f m" % (
+                l["name"], l["ip"], l["pose_port"], l["x"], l["y"], l["z"]))
         print()
         # Cameras: every drone model exports its cameras to its OWN SHM segments
         # (/gz_cam_drone_<id>_<sensor>_raw — named after the model), and one
@@ -1382,6 +1396,10 @@ def main():
                                       rtsp_suffix=f"_{d['id']}")
             log.info("Fleet cameras: bridges started for %d drones (SHM /gz_cam_drone_<id>_*)",
                      len(args.fleet_spec["drones"]))
+            if lamps:
+                start_lamp_bridges(args, pm, lamps, gz_world_name)
+                log.info("Lamp cameras: bridges started for %d lamp(s) "
+                         "(SHM /gz_cam_lamp_<id>_fpv_tracker_wide_cam)", len(lamps))
     else:
         # ── 3. bf_sim_bridge (Simulink dynamics — the only backend) ──
         if not os.path.isfile(args.bridge):
