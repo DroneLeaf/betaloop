@@ -1777,12 +1777,22 @@ MAX_LAMPS = 10
 # _FOV_PRESETS (ui/screens/settings.py), for fleet files written by hand.
 # SimControl's runtime file also carries the resolved hfov_deg / vfov_deg,
 # which win, so its list stays the authority there.
+# Keep the keys in step with leaf-sim-ui ui/screens/settings.py _FOV_PRESETS:
+# fleet_config offers only the presets this map can resolve. Measured by
+# ~/charuco-calib; a lens is PER SENSOR, so sensor-specific entries are
+# suffixed and are not interchangeable (see that file's comment).
 LAMP_FOV_PRESETS = {
     "stock": (88.00, 47.00),
     "6mm": (56.10, 30.54),
     "8mm": (45.00, 24.96),
     "12mm": (29.26, 16.36),
-    "16mm": (22.02, 12.36),
+    "16mm": (22.52, 12.55),
+    "6mm-imx462": (56.80, 31.03),
+    "16mm-imx462": (21.35, 12.01),
+    "12mm-imx585": (56.43, 31.16),
+    "25mm": (12.08, 6.78),
+    "35mm": (9.98, 5.63),
+    "50mm": (5.87, 3.34),   # PROVISIONAL +-6%: see the lens catalogue note
 }
 # The lamp camera's lens: Gazebo's custom-function model r = c1*f*fun(theta/c2 + c3),
 # EQUIDISTANT — exactly the sitl-lamp DB profile's source row
