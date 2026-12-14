@@ -2556,6 +2556,43 @@ def sensor_error_args(values: dict | None, seed_offset: int = 0) -> list:
     return args
 
 
+# ── Kinematic shake-table (bf_sim_bridge shake.h) ───────────────────────────
+# ONE table for the settings keys (SimControl's Shake card), start.py's
+# --shake-* flags, drone_ctl's fleet file `shake` block and the drone.env SHAKE
+# string: key -> the bridge's default. The flag is the key with dashes.
+SHAKE_DEFAULTS = {
+    "shake_amp_x": 0.10, "shake_amp_y": 0.10, "shake_amp_z": 0.10,
+    "shake_rate_x": 1.5, "shake_rate_y": 1.5, "shake_rate_z": 1.5,
+    "shake_phase_x_deg": 0.0, "shake_phase_y_deg": 90.0, "shake_phase_z_deg": 0.0,
+    "shake_roll_amp_deg": 8.0, "shake_pitch_amp_deg": 8.0, "shake_yaw_amp_deg": 8.0,
+    "shake_rate_roll": 1.5, "shake_rate_pitch": 1.5, "shake_rate_yaw": 1.5,
+    "shake_phase_roll_deg": 90.0, "shake_phase_pitch_deg": 0.0, "shake_phase_yaw_deg": 0.0,
+}
+SHAKE_GATED_KEY = "shake_gated"
+
+
+def shake_from(values: dict | None) -> dict:
+    """The shake values of a settings dict / fleet-file block, every key
+    present (a missing or unreadable one = the bridge's default)."""
+    out = {}
+    for key, dflt in SHAKE_DEFAULTS.items():
+        try:
+            out[key] = float((values or {}).get(key, dflt))
+        except (TypeError, ValueError):
+            out[key] = dflt
+    return out
+
+
+def shake_bridge_args(values: dict | None, gated: bool = False) -> list:
+    """bf_sim_bridge argv that turns the shake-table on: --shake, --shake-gated
+    when the reset switch gates it, then every amplitude / rate / phase
+    (numbers only, so the fleet entrypoint may word-split the joined string)."""
+    args = ["--shake"] + (["--shake-gated"] if gated else [])
+    for key, x in shake_from(values).items():
+        args += ["--" + key.replace("_", "-"), str(x)]
+    return args
+
+
 def add_sensor_error_args(group) -> None:
     """start.py: one float flag per sensor-error key (dest = the key)."""
     for src, label, unit in SENSOR_NOISE_SOURCES:

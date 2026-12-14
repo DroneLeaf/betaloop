@@ -68,6 +68,7 @@ from common import (
     add_lens_args,
     add_sensor_error_args,
     sensor_error_args,
+    shake_bridge_args,
     compute_model_vars,
     compute_world_vars,
     camera_visualization_step,
@@ -140,7 +141,6 @@ DEFAULT_DRONE = "rocket_drone"
 #   trajectory_drive — drive the target along a parametric trajectory (moving_target)
 WORLD_MAP = {
     "moving_target": {
-        "fleet_capable": True,   # drone_stack fleet mode (start.py --fleet-world)
         "sim_world":    "rocket_drone_moving_target_vis.sdf",
         "gz_name":      "fpv_moving_target",
         "target_model": "moving_target",
@@ -178,7 +178,6 @@ WORLD_MAP = {
         "static_target": True,
     },
     "pilot_controlled_target": {
-        "fleet_capable": True,
         "sim_world":    "rocket_drone_pilot_target_vis.sdf",
         "gz_name":      "pilot_target",
         "target_model": "pilot_target",
@@ -1244,10 +1243,6 @@ def main():
         import json
         with open(args.fleet_world) as f:
             args.fleet_spec = json.load(f)
-        if not WORLD_MAP[args.world].get("fleet_capable"):
-            log.error("--fleet-world: world %r has no fleet support (use %s)", args.world,
-                      ", ".join(k for k, v in WORLD_MAP.items() if v.get("fleet_capable")))
-            sys.exit(1)
         # Fleet drones carry only the tracker cameras (wide/narrow, as enabled):
         # no pilot/chase camera is ever rendered — the render thread is the
         # fleet's bottleneck.
@@ -1462,29 +1457,8 @@ def main():
                 bridge_args += ["--rig-pose-port", str(RIG_POSE_PORT)]
         # Kinematic shake-table: on for the shake_test world, or forced via --shake.
         if world_entry.get("shake") or getattr(args, "shake", False):
-            bridge_args += ["--shake"]
-            if getattr(args, "shake_gated", False):
-                bridge_args += ["--shake-gated"]
-            bridge_args += [
-                "--shake-amp-x", str(args.shake_amp_x),
-                "--shake-amp-y", str(args.shake_amp_y),
-                "--shake-amp-z", str(args.shake_amp_z),
-                "--shake-rate-x", str(args.shake_rate_x),
-                "--shake-rate-y", str(args.shake_rate_y),
-                "--shake-rate-z", str(args.shake_rate_z),
-                "--shake-phase-x-deg", str(args.shake_phase_x_deg),
-                "--shake-phase-y-deg", str(args.shake_phase_y_deg),
-                "--shake-phase-z-deg", str(args.shake_phase_z_deg),
-                "--shake-roll-amp-deg", str(args.shake_roll_amp_deg),
-                "--shake-pitch-amp-deg", str(args.shake_pitch_amp_deg),
-                "--shake-yaw-amp-deg", str(args.shake_yaw_amp_deg),
-                "--shake-rate-roll", str(args.shake_rate_roll),
-                "--shake-rate-pitch", str(args.shake_rate_pitch),
-                "--shake-rate-yaw", str(args.shake_rate_yaw),
-                "--shake-phase-roll-deg", str(args.shake_phase_roll_deg),
-                "--shake-phase-pitch-deg", str(args.shake_phase_pitch_deg),
-                "--shake-phase-yaw-deg", str(args.shake_phase_yaw_deg),
-            ]
+            bridge_args += shake_bridge_args(
+                vars(args), gated=getattr(args, "shake_gated", False))
             log.info("Shake-table enabled (transl amp=[%.3g,%.3g,%.3g]m; "
                      "rot roll/pitch/yaw=[%.3g,%.3g,%.3g]deg)",
                      args.shake_amp_x, args.shake_amp_y, args.shake_amp_z,
