@@ -855,6 +855,13 @@ def parse_args():
              "virtual GPS the position/velocity of this much sim time earlier; IMU and "
              "baro stay current. For calibrating the INS GPS delay.",
     )
+    slk.add_argument(
+        "--gps-no-fix",
+        action="store_true",
+        help="Start with NO GPS fix: BF's virtual GPS reports 0 satellites (a receiver "
+             "without lock). Toggled live on the bridge's UDP 9011 (cmd 2; SimControl "
+             "Launch Control → GPS fix).",
+    )
     # Injected GPS noise + baro delay / noise (bf_sim_bridge sensor_errors.h):
     # one flag per common.sensor_error_keys() entry, passed to the bridge as is.
     add_sensor_error_args(slk)
@@ -1422,6 +1429,9 @@ def main():
         if args.gps_delay_ms > 0.0:
             bridge_args += ["--gps-delay-ms", f"{args.gps_delay_ms:g}"]
             log.warning("Artificial GPS delay: %g ms (BF virtual GPS only)", args.gps_delay_ms)
+        if args.gps_no_fix:
+            bridge_args += ["--gps-no-fix"]
+            log.warning("GPS: starting with NO FIX (BF virtual GPS reports 0 satellites)")
         sens_args = sensor_error_args(vars(args))
         if sens_args:
             bridge_args += sens_args
