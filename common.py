@@ -1792,7 +1792,7 @@ LAMP_FOV_PRESETS = {
     "12mm-imx585": (56.43, 31.16),
     "25mm": (12.08, 6.78),
     "35mm": (9.98, 5.63),
-    "50mm": (5.87, 3.34),   # PROVISIONAL +-6%: see the lens catalogue note
+    "50mm": (7.11, 4.00),   # EXTRAPOLATED, not measured: see the lens catalogue note
 }
 # The lamp camera's lens: Gazebo's custom-function model r = c1*f*fun(theta/c2 + c3),
 # EQUIDISTANT — exactly the sitl-lamp DB profile's source row
