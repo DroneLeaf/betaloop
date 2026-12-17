@@ -2833,6 +2833,68 @@ def _spec_geom(spec: dict) -> dict:
                 corner_radius=cr, start_pos=spec["start_pos"], reverse=spec["reverse"])
 
 
+LEADER_PATH_DIR = "/dev/shm/leaf_sim"   # host /dev/shm = every fleet drone's /dev/shm
+
+
+def leader_path_points(geom: dict) -> list:
+    """The loop a target flies, as (east, north) points in travel order from its
+    start (trajectory_sample at s = 0, ds, 2 ds, ... one lap). Corners are sampled
+    finely enough that the chord error stays under a centimetre."""
+    a = max(float(geom["oval_ew_len"]), 0.0)
+    b = max(float(geom["oval_ns_len"]), 0.0)
+    r = max(float(geom["corner_radius"]), 1e-3)
+    perim = 2.0 * a + 2.0 * b + 2.0 * math.pi * r
+    step = min(5.0, max(0.25, r / 20.0))
+    n = max(8, int(math.ceil(perim / step)))
+    return [trajectory_sample(perim * i / n, **geom)[:2] for i in range(n)]
+
+
+def write_leader_path_files(targets, home_lat: float, home_lon: float,
+                            directory: str = LEADER_PATH_DIR) -> list:
+    """Write each target's planned path for HEAR_FC's leader path prior
+    (PlanarPathPredictor, config-leader_follower_planar leader_path_file):
+    ``<directory>/leader_path_<sysid>.txt`` = ``sysid N``, ``closed 1``, then
+    ``lat lon`` per line (sim_geodetic = the inverse of HEAR_FC's projection, about
+    the same home as the target's GPS). ``targets`` = [(sysid, geom dict)].
+    Removes this directory's other leader_path_*.txt first (a stale file would
+    describe a target that no longer flies that loop). Atomic per file (rename),
+    so the FC never reads half a path. Returns the files written."""
+    import glob
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from sim_geodetic import enu_to_latlon
+    os.makedirs(directory, exist_ok=True)
+    wanted = {int(sysid) for sysid, _ in targets}
+    for old in glob.glob(os.path.join(directory, "leader_path_*.txt")):
+        try:
+            if int(os.path.basename(old)[len("leader_path_"):-4]) not in wanted:
+                os.unlink(old)
+        except (ValueError, OSError):
+            pass
+    written = []
+    for sysid, geom in targets:
+        lines = [f"# leader path written by betaloop for target sysid {int(sysid)}",
+                 f"sysid {int(sysid)}", "closed 1"]
+        for e, n in leader_path_points(geom):
+            lat, lon = enu_to_latlon(home_lat, home_lon, e, n)
+            lines.append(f"{lat:.9f} {lon:.9f}")
+        path = os.path.join(directory, f"leader_path_{int(sysid)}.txt")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        written.append(path)
+    return written
+
+
+def remove_leader_path_files(paths) -> None:
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def start_orbit_thread(
     stop_event: threading.Event,
     orbit_radius: float = 30.0,

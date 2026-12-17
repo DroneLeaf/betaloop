@@ -100,6 +100,11 @@ from common import (
     RIG_POSE_PORT,
     RIG_HEADING_PORT,
     load_extra_targets,
+    resolve_loop_geom,
+    _spec_geom,
+    write_leader_path_files,
+    remove_leader_path_files,
+    LEADER_PATH_DIR,
     TERRAIN_THEMES,
     TRAJ_TYPES,
     start_tracker_bridges,
@@ -913,6 +918,19 @@ def parse_args():
         help="SITL virtual-GPS home longitude in degrees (bridge default: 55.8765762, UAE)",
     )
     slk.add_argument(
+        "--target-sysids",
+        default=None,
+        help="MAVLink system ids of the targets, target 1 first (e.g. 211,212). "
+             "moving_target writes each one's loop to LEADER-PATH-DIR/leader_path_<sysid>.txt "
+             "for HEAR_FC's leader path prior; unset = no path files",
+    )
+    slk.add_argument(
+        "--leader-path-dir",
+        default=None,
+        help="Directory for the leader path files (default /dev/shm/leaf_sim, "
+             "visible in every fleet drone)",
+    )
+    slk.add_argument(
         "--home-alt",
         type=float,
         default=None,
@@ -1685,6 +1703,33 @@ def main():
             perturb_phase_deg=getattr(args, "traj_perturb_phase_deg", 0.0),
             extra_targets=getattr(args, "extra_target_specs", []),
         )
+
+    # ── 6b'. Each target's planned path, for HEAR_FC's leader path prior ──
+    if traj_thread is not None and getattr(args, "target_sysids", None):
+        try:
+            sysids = [int(x) for x in str(args.target_sysids).split(",") if x.strip()]
+            main_geom = dict(zip(
+                ("oval_ew_len", "oval_ns_len", "corner_radius"),
+                resolve_loop_geom(getattr(args, "traj_type", None) or "oval",
+                                  args.oval_ew_length, args.oval_ns_length,
+                                  args.corner_radius)))
+            main_geom.update(
+                rotation_deg=args.traj_rotation_deg or 0.0,
+                offset_ew=args.traj_offset_ew or 0.0,
+                offset_ns=args.traj_offset_ns or 0.0,
+                start_pos=args.traj_start_pos or 0.0,
+                reverse=bool(getattr(args, "traj_reverse", False)))
+            geoms = [main_geom] + [_spec_geom(sp) for sp in getattr(args, "extra_target_specs", [])]
+            path_files = write_leader_path_files(
+                list(zip(sysids, geoms)),
+                args.home_lat if args.home_lat is not None else 24.1833703,
+                args.home_lon if args.home_lon is not None else 55.8765762,
+                args.leader_path_dir or LEADER_PATH_DIR)
+            atexit.register(remove_leader_path_files, path_files)
+            for path in path_files:
+                log.info("Leader path: %s", path)
+        except Exception as exc:   # never stop the sim over a path file
+            log.warning("Leader path files not written: %s", exc)
 
     # ── 6c. Wind (drift/harmonic) target thread (windy_target only) ──
     wind_thread = None
