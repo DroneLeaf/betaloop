@@ -2852,7 +2852,8 @@ def leader_path_points(geom: dict) -> list:
 def write_leader_path_files(targets, home_lat: float, home_lon: float,
                             directory: str = LEADER_PATH_DIR) -> list:
     """Write each target's planned path for HEAR_FC's leader path prior
-    (PlanarPathPredictor, config-leader_follower_planar leader_path_file):
+    (PlanarPathPredictor, config-leader_follower_planar prior_path_file, or the Controller
+    Dashboard Prior Path tab's "Sim target" source):
     ``<directory>/leader_path_<sysid>.txt`` = ``sysid N``, ``closed 1``, then
     ``lat lon`` per line (sim_geodetic = the inverse of HEAR_FC's projection, about
     the same home as the target's GPS). ``targets`` = [(sysid, geom dict)].
