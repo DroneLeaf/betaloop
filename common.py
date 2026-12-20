@@ -2836,17 +2836,41 @@ def _spec_geom(spec: dict) -> dict:
 LEADER_PATH_DIR = "/dev/shm/leaf_sim"   # host /dev/shm = every fleet drone's /dev/shm
 
 
+LEADER_PATH_CORNER_STEP_DEG = 2.5   # < 3 deg: HEAR_FC's LeaderPath::rounded leaves such vertices as they are
+
+
 def leader_path_points(geom: dict) -> list:
     """The loop a target flies, as (east, north) points in travel order from its
-    start (trajectory_sample at s = 0, ds, 2 ds, ... one lap). Corners are sampled
-    finely enough that the chord error stays under a centimetre."""
+    start (trajectory_sample at s = 0, one lap). Lean but exact: every point lies on
+    the loop; a straight is just its two ends, and a corner has a point every
+    LEADER_PATH_CORNER_STEP_DEG of turn (chord error r * (1 - cos 1.25 deg) =
+    0.024 % of r). HEAR_FC does not round turns that small again, so its path is
+    this polyline. (The old 5 m sampling gave 2636 points for a 13 km oval.)"""
     a = max(float(geom["oval_ew_len"]), 0.0)
     b = max(float(geom["oval_ns_len"]), 0.0)
     r = max(float(geom["corner_radius"]), 1e-3)
     perim = 2.0 * a + 2.0 * b + 2.0 * math.pi * r
-    step = min(5.0, max(0.25, r / 20.0))
-    n = max(8, int(math.ceil(perim / step)))
-    return [trajectory_sample(perim * i / n, **geom)[:2] for i in range(n)]
+    step_turn = math.radians(LEADER_PATH_CORNER_STEP_DEG)
+    # Fine scan: 1/10 of a corner step of arc (<= 1 m) finds the corner ends.
+    n = max(64, int(math.ceil(perim / min(1.0, r * step_turn / 10.0))))
+    samples = [trajectory_sample(perim * i / n, **geom) for i in range(n)]
+
+    def turn(i, j):
+        return abs(math.atan2(math.sin(samples[j][2] - samples[i][2]),
+                              math.cos(samples[j][2] - samples[i][2])))
+
+    straight = 1e-9   # heading change between scan samples on a straight
+    keep = [0]
+    for i in range(1, n):
+        prev_curving = turn(i - 1, i) > straight
+        next_curving = turn(i, (i + 1) % n) > straight
+        if prev_curving != next_curving or turn(keep[-1], i) >= step_turn - 1e-9:
+            keep.append(i)          # a straight / corner boundary, or a corner step
+    if len(keep) > 1 and turn(keep[-1], 0) < 1e-6 and turn(keep[-2], keep[-1]) < 1e-6:
+        keep.pop()                  # last point on the same straight as the start
+    if len(keep) < 3:               # degenerate (a point-like loop): fall back to a polygon
+        keep = [round(n * k / 8) for k in range(8)]
+    return [samples[i][:2] for i in keep]
 
 
 def write_leader_path_files(targets, home_lat: float, home_lon: float,
