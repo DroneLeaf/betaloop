@@ -9,6 +9,9 @@
 - New: `target_plan.py` (the ONE plan + CLI), `target_generators.py` (static / wind /
   pilot, exact ports of the old threads), `target_gps_errors.py` (noise + bias curve).
 - `TrajectoryFlyer(geom, speed, z)`: no perturbation; flown bank, `s` exposed.
+- Generator `external` (`ExternalTarget`, I/O free: the flyer feeds ENU fixes + attitude);
+  target_plan: per-target `traj_source` external + `traj_ext_*` → an `external` entry (card =
+  identity only), ports validated 1024..65535, one per target, not 9017 / 9031.
 
 ## Session Addendum (2026-12-23b) — `--target-units` (targets flown by their own containers)
 

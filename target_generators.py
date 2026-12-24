@@ -12,7 +12,11 @@ is picked by the world (target_plan.WORLD_GENERATORS):
                     about a centre;
   * ``pilot``     — pilot_controlled_target: steered by the operator's stick /
                     keyboard, which reach the flyer as PILOT_INPUT datagrams
-                    from pilot_target.py (the console, on the host).
+                    from pilot_target.py (the console, on the host);
+  * ``external``  — moving_target, per target instead of waypoints: follows
+                    an EXTERNAL vehicle (a real target's MAVLink, one Sys /
+                    Comp ID, heard by the flyer on a UDP port published from
+                    the host), which the flyer decodes into ENU fixes.
 
 A generator is I/O free: ``step(dt) -> (x, y, z, (qw, qx, qy, qz))`` in the
 world's ENU frame (z above the home ground), ``reset()`` = a world reset. The
@@ -234,8 +238,101 @@ class PilotTarget:
                 f"max {self.vmax * 3.6:.0f}, input on UDP :{PILOT_INPUT_PORT}")
 
 
+EXTERNAL_DEAD_RECKON_S = 1.0   # an external fix is carried forward by its velocity this long at most
+EXTERNAL_LOST_S = 3.0         # no fix for this long = the source is lost (no-fix output, pose held)
+EXTERNAL_ATTITUDE_S = 1.0     # an ATTITUDE older than this is not used (attitude from the track)
+EXTERNAL_PITCH_MAX = math.radians(45.0)
+
+
+class ExternalTarget:
+    """A target that follows an external vehicle (``kind`` external).
+
+    The flyer listens for MAVLink on UDP ``port``, keeps the frames sent as
+    (``sysid``, ``compid``) and feeds them here already in the world frame:
+    ``feed_fix(e, n, u, ve, vn, vu, yaw)`` (ENU metres / m/s, u above the
+    home ground, yaw ENU rad or None) and ``feed_attitude(roll, pitch, yaw)``
+    (Gazebo ENU/FLU RPY). Between fixes the pose is carried forward by the
+    fix's velocity for at most EXTERNAL_DEAD_RECKON_S, then held. Attitude =
+    the latest ATTITUDE while fresh, else yaw along the track (the fix's
+    heading when nearly still), pitch from the climb, wings level. Before
+    the first fix: the spawn pose. ``lost()`` = nothing for EXTERNAL_LOST_S
+    (the flyer then publishes PX4's no-fix output). A world reset changes
+    nothing: it goes where the external vehicle is."""
+
+    kind = "external"
+
+    def __init__(self, sysid=1, compid=1, port=15100, x=0.0, y=0.0, z=50.0, yaw_deg=0.0):
+        self.sysid, self.compid, self.port = int(sysid), int(compid), int(port)
+        if not 0 <= self.sysid <= 255 or not 0 <= self.compid <= 255:
+            raise ValueError(f"external source sys {self.sysid} / comp {self.compid}: "
+                             "outside 0..255")
+        if not 1024 <= self.port <= 65535:
+            raise ValueError(f"external UDP port {self.port}: outside 1024..65535")
+        self.spawn = (float(x), float(y), float(z))
+        self.spawn_yaw = math.radians(float(yaw_deg))
+        self.t = 0.0
+        self.fix = None            # (t, (e, n, u), (ve, vn, vu), yaw or None)
+        self.att = None            # (t, roll, pitch, yaw)
+        self.yaw = self.spawn_yaw
+        self.fixes = 0
+
+    def reset(self):
+        pass
+
+    def feed_fix(self, e, n, u, ve, vn, vu, yaw=None):
+        self.fix = (self.t, (float(e), float(n), float(u)),
+                    (float(ve), float(vn), float(vu)), yaw)
+        self.fixes += 1
+
+    def feed_attitude(self, roll, pitch, yaw):
+        self.att = (self.t, float(roll), float(pitch), float(yaw))
+
+    def age(self):
+        return None if self.fix is None else self.t - self.fix[0]
+
+    def lost(self):
+        return self.fix is None or self.t - self.fix[0] > EXTERNAL_LOST_S
+
+    def velocity(self):
+        if self.fix is None or self.t - self.fix[0] > EXTERNAL_DEAD_RECKON_S:
+            return (0.0, 0.0, 0.0)
+        return self.fix[2]
+
+    def step(self, dt):
+        self.t += max(0.0, dt)
+        if self.fix is None:
+            return (*self.spawn, quat_from_euler(0.0, 0.0, self.spawn_yaw))
+        t_fix, pos, vel, fix_yaw = self.fix
+        carry = min(self.t - t_fix, EXTERNAL_DEAD_RECKON_S)
+        x, y, z = (p + v * carry for p, v in zip(pos, vel))
+        if self.att is not None and self.t - self.att[0] <= EXTERNAL_ATTITUDE_S:
+            _t, roll, pitch, yaw = self.att
+            self.yaw = yaw
+            return x, y, z, quat_from_euler(roll, pitch, yaw)
+        ve, vn, vu = vel
+        vh = math.hypot(ve, vn)
+        if vh > 1.0:
+            self.yaw = math.atan2(vn, ve)
+        elif fix_yaw is not None:
+            self.yaw = fix_yaw
+        pitch = clamp(-math.atan2(vu, max(vh, 1e-3)), -EXTERNAL_PITCH_MAX, EXTERNAL_PITCH_MAX) \
+            if vh > 1.0 else 0.0
+        return x, y, z, quat_from_euler(0.0, pitch, self.yaw)
+
+    def feed_text(self):
+        """How the external feed is doing (Launch Control)."""
+        if self.fix is None:
+            return "no fix heard yet"
+        return (f"last fix {self.t - self.fix[0]:.1f} s ago ({self.fixes} fixes)"
+                + (" — LOST" if self.lost() else ""))
+
+    def describe(self):
+        return (f"external: follows MAVLink sys {self.sysid} / comp {self.compid} "
+                f"heard on UDP :{self.port}")
+
+
 def make_generator(kind: str, params: dict):
-    """The generator a target plan entry names (static / wind / pilot)."""
+    """The generator a target plan entry names (static / wind / pilot / external)."""
     p = dict(params or {})
     if kind == "static":
         return StaticTarget(**p)
@@ -243,4 +340,6 @@ def make_generator(kind: str, params: dict):
         return WindTarget(**p)
     if kind == "pilot":
         return PilotTarget(**p)
+    if kind == "external":
+        return ExternalTarget(**p)
     raise ValueError(f"unknown target generator {kind!r} (waypoints is flown by the flyer)")

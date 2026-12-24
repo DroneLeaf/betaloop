@@ -11,7 +11,7 @@ below mirror) into a PLAN:
 
   {"world": W, "home": {lat, lon, alt}, "db_profile": "sitl-px4_plane",
    "targets": [{"id": 101, "index": 1, "ip": "172.30.0.101",
-                "generator": "waypoints" | "static" | "wind" | "pilot",
+                "generator": "waypoints" | "external" | "static" | "wind" | "pilot",
                 "params": {...},             # the flyer's: the generator's
                                              # (target_generators) + gps_noise,
                                              # gps_fix (+ start_pos, bias)
@@ -31,7 +31,12 @@ moving_target targets fly WAYPOINTS (store key traj_waypoints = [[east, north,
 altitude above the home ground], ...], at least 2): the unit's flyer solves the
 loop HEAR's fixed-wing guidance flies through them (the Controller Dashboard's
 construction, plane_loop.js) and starts at traj_start_pos (0..1 of that loop
-from the first waypoint).
+from the first waypoint). A moving_target target can instead follow an
+EXTERNAL source (traj_source "external"): a real vehicle's MAVLink sent as
+traj_ext_sysid / traj_ext_compid to UDP traj_ext_port on THIS host, which
+drone_ctl publishes into the target's container; the unit flies (Gazebo pose,
+ground truth) where that vehicle is and still sends its OWN MAVLink identity
+(sysid = its id). Its card is then its identity only (no mission).
 
 drone_ctl.py reads a plan as its targets file; start.py / start_px4.py read
 `units_spec(plan)` ([{id, index, ip, spawn}]) as --target-units and only render
@@ -265,7 +270,38 @@ def waypoint_targets(values: dict, extra_targets=()) -> list[dict]:
 
 
 # A moving_target target's own store keys (the rest of the card is shared).
-PER_TARGET_KEYS = ("traj_waypoints", "target_speed", "traj_start_pos", "traj_gps_bias")
+PER_TARGET_KEYS = ("traj_waypoints", "target_speed", "traj_start_pos", "traj_gps_bias",
+                   "traj_source", "traj_ext_sysid", "traj_ext_compid", "traj_ext_port")
+TRAJ_SOURCES = ("waypoints", "external")
+DEFAULT_EXT_SYSID = 1
+DEFAULT_EXT_COMPID = 1
+DEFAULT_EXT_PORT_BASE = 15100             # target k listens on 15100 + k − 1 by default
+FLYER_UDP_PORTS = (common.TARGET_RESET_PORT, 9031)   # the flyer's own (reset / pilot input)
+
+
+def source_of(t: dict) -> str:
+    src = str(t.get("traj_source") or "waypoints")
+    if src not in TRAJ_SOURCES:
+        raise ValueError(f"trajectory source {src!r} (one of {', '.join(TRAJ_SOURCES)})")
+    return src
+
+
+def external_of(t: dict, k: int) -> dict:
+    """An external target's source: {sysid, compid, port} (port = the UDP port
+    published on this host into the target's container), validated."""
+    def num(key, default):
+        v = t.get(key)
+        return int(default if v is None else v)
+    ext = {"sysid": num("traj_ext_sysid", DEFAULT_EXT_SYSID),
+           "compid": num("traj_ext_compid", DEFAULT_EXT_COMPID),
+           "port": num("traj_ext_port", DEFAULT_EXT_PORT_BASE + k - 1)}
+    if not 0 <= ext["sysid"] <= 255 or not 0 <= ext["compid"] <= 255:
+        raise ValueError(f"external source sys {ext['sysid']} / comp {ext['compid']}: "
+                         "outside 0..255")
+    if not 1024 <= ext["port"] <= 65535 or ext["port"] in FLYER_UDP_PORTS:
+        raise ValueError(f"external UDP port {ext['port']}: 1024..65535, not "
+                         + " / ".join(str(p) for p in FLYER_UDP_PORTS))
+    return ext
 
 
 # ── the plan ────────────────────────────────────────────────────────────────
@@ -295,8 +331,22 @@ def build_plan(world: str, values: dict | None = None, extra_targets=(), home=DE
         specs = waypoint_targets(v, extra_targets)
         if len(specs) > common.MAX_TARGETS:
             raise ValueError(f"at most {common.MAX_TARGETS} targets")
+        ports = {}
         for k, t in enumerate(specs, start=1):
             try:
+                if source_of(t) == "external":
+                    ext = external_of(t, k)
+                    if ext["port"] in ports:
+                        raise ValueError(f"external UDP port {ext['port']} is also target "
+                                         f"{ports[ext['port']]}'s")
+                    ports[ext["port"]] = k
+                    try:
+                        x, y, z, yaw = polygon_pose(waypoints_of(t), 0.0)
+                    except ValueError:
+                        x, y, z, yaw = 0.0, 0.0, 50.0, 0.0
+                    params = {**ext, "x": x, "y": y, "z": z, "yaw_deg": math.degrees(yaw), **gps}
+                    targets.append(_entry(k, "external", params, (x, y, z, yaw), ident(k)))
+                    continue
                 wps = waypoints_of(t)
                 start = _num(t, "traj_start_pos", 0.0)
                 params = {"start_pos": start % 1.0, "bias": bias_of(t, v), **gps}
@@ -393,7 +443,9 @@ def add_target_args(ap: argparse.ArgumentParser) -> None:
     g.add_argument("--moving-targets", default=None, metavar="TARGETS.json",
                    help="moving_target: its targets, a JSON list of store dicts (target 1 "
                         "first): traj_waypoints [[e, n, alt], ...], target_speed (km/h), "
-                        "traj_start_pos (0..1), traj_gps_bias [[s, lateral, vertical], ...]")
+                        "traj_start_pos (0..1), traj_gps_bias [[s, lateral, vertical], ...]; "
+                        "or traj_source \"external\" + traj_ext_sysid / traj_ext_compid / "
+                        "traj_ext_port (UDP on this host)")
     g.add_argument("--target-gps-destinations", dest="target_gps_destinations", default=None,
                    help=f"every target: MAVLink host:port list (default {DEFAULT_GPS_DESTINATIONS})")
     g.add_argument("--no-target-gps-fix", dest="target_gps_fix", action="store_false",
