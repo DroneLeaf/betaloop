@@ -68,9 +68,9 @@ DEFAULT_HOME = (24.1833703, 55.8765762, 0.0)
 # at the sitl-px4_plane desired speed (15 m/s) within its limits (10–25 m/s).
 DEFAULT_WAYPOINTS = [[-200.0, -120.0, 50.0], [200.0, -120.0, 50.0],
                      [200.0, 120.0, 50.0], [-200.0, 120.0, 50.0]]
-DEFAULT_SPEED_KMH = 54.0
-DEFAULT_SPEED_MIN_KMH = 36.0
-DEFAULT_SPEED_MAX_KMH = 90.0
+DEFAULT_SPEED_MPS = 15.0
+DEFAULT_SPEED_MIN_MPS = 10.0
+DEFAULT_SPEED_MAX_MPS = 25.0
 MISSION_END = "REPEAT_MISSION"            # a target flies its loop forever
 # Every target's MAVLink output (config-racer_target_gps_service).
 DEFAULT_GPS_RATE_HZ = 10.0
@@ -174,19 +174,19 @@ def polygon_pose(wps, frac: float) -> tuple[float, float, float, float]:
 
 
 def speed_limits(values: dict) -> tuple[float, float]:
-    """(min, max) km/h of the waypoints targets (config-px4_plane_guidance)."""
-    lo = _num(values, "target_speed_min_kmh", DEFAULT_SPEED_MIN_KMH)
-    hi = _num(values, "target_speed_max_kmh", DEFAULT_SPEED_MAX_KMH)
+    """(min, max) m/s of the waypoints targets (config-px4_plane_guidance)."""
+    lo = _num(values, "target_speed_min_mps", DEFAULT_SPEED_MIN_MPS)
+    hi = _num(values, "target_speed_max_mps", DEFAULT_SPEED_MAX_MPS)
     if not (0.0 < lo <= hi):
-        raise ValueError(f"target speed limits {lo:g}..{hi:g} km/h: need 0 < min <= max")
+        raise ValueError(f"target speed limits {lo:g}..{hi:g} m/s: need 0 < min <= max")
     return lo, hi
 
 
-def flown_speed_kmh(t: dict, values: dict) -> float:
+def flown_speed_mps(t: dict, values: dict) -> float:
     """The speed a waypoints target flies (HEAR clamps the desired speed to
     the limits — FixedWingThrottleControl)."""
     lo, hi = speed_limits(values)
-    return min(hi, max(lo, _num(t, "target_speed", DEFAULT_SPEED_KMH)))
+    return min(hi, max(lo, _num(t, "target_speed_mps", DEFAULT_SPEED_MPS)))
 
 
 def mission_db(t: dict, values: dict, home) -> dict:
@@ -197,19 +197,19 @@ def mission_db(t: dict, values: dict, home) -> dict:
         la, lo = enu_to_latlon(lat0, lon0, e, n)
         wps.append({"lat_deg": round(la, 9), "lon_deg": round(lo, 9),
                     "alt_m": round(alt0 + alt, 3)})
-    speed = _num(t, "target_speed", DEFAULT_SPEED_KMH)
+    speed = _num(t, "target_speed_mps", DEFAULT_SPEED_MPS)
     if not speed > 0.0:
-        raise ValueError(f"target speed {speed:g} km/h: must be > 0")
+        raise ValueError(f"target speed {speed:g} m/s: must be > 0")
     lo, hi = speed_limits(values)
     return {
         "config-gps_guidance": {
             "gps_guidance_waypoint_predefined": wps,
             "gps_guidance_mission_end_behaviour": MISSION_END,
-            "executing_home_desired_speed_mps": round(speed / 3.6, 4),
+            "executing_home_desired_speed_mps": round(speed, 4),
         },
         "config-px4_plane_guidance": {
-            "speed_setpoint_min_m_s": round(lo / 3.6, 4),
-            "speed_setpoint_max_m_s": round(hi / 3.6, 4),
+            "speed_setpoint_min_m_s": round(lo, 4),
+            "speed_setpoint_max_m_s": round(hi, 4),
         },
     }
 
@@ -270,7 +270,7 @@ def waypoint_targets(values: dict, extra_targets=()) -> list[dict]:
 
 
 # A moving_target target's own store keys (the rest of the card is shared).
-PER_TARGET_KEYS = ("traj_waypoints", "target_speed", "traj_start_pos", "traj_gps_bias",
+PER_TARGET_KEYS = ("traj_waypoints", "target_speed_mps", "traj_start_pos", "traj_gps_bias",
                    "traj_source", "traj_ext_sysid", "traj_ext_compid", "traj_ext_port")
 TRAJ_SOURCES = ("waypoints", "external")
 DEFAULT_EXT_SYSID = 1
@@ -400,9 +400,9 @@ _FLOAT_FLAGS = [
     ("--target-distance-x", "target_distance_x", "target position / centre east (m)"),
     ("--target-distance-y", "target_distance_y", "target position / centre north (m)"),
     ("--target-altitude", "target_altitude", "target altitude above the home ground (m)"),
-    ("--target-speed-min-kmh", "target_speed_min_kmh",
+    ("--target-speed-min-mps", "target_speed_min_mps",
      "moving_target: slowest a target flies (config-px4_plane_guidance)"),
-    ("--target-speed-max-kmh", "target_speed_max_kmh",
+    ("--target-speed-max-mps", "target_speed_max_mps",
      "moving_target: fastest a target flies (config-px4_plane_guidance)"),
     ("--target-gps-rate-hz", "target_gps_rate_hz", "every target: MAVLink send rate (Hz)"),
     ("--target-pose-rate-hz", "target_pose_rate_hz",
@@ -442,7 +442,7 @@ def add_target_args(ap: argparse.ArgumentParser) -> None:
         g.add_argument(flag, dest=key, type=float, default=None, help=hlp)
     g.add_argument("--moving-targets", default=None, metavar="TARGETS.json",
                    help="moving_target: its targets, a JSON list of store dicts (target 1 "
-                        "first): traj_waypoints [[e, n, alt], ...], target_speed (km/h), "
+                        "first): traj_waypoints [[e, n, alt], ...], target_speed_mps, "
                         "traj_start_pos (0..1), traj_gps_bias [[s, lateral, vertical], ...]; "
                         "or traj_source \"external\" + traj_ext_sysid / traj_ext_compid / "
                         "traj_ext_port (UDP on this host)")
