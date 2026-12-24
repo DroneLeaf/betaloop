@@ -58,16 +58,11 @@ from common import (
     default_path,
     render_vis_templates,
     setup_gazebo_env,
-    start_balloon_thread,
-    start_static_target_thread,
     start_chase_bridge,
     start_fpv_bridge,
-    start_trajectory_thread,
-    load_extra_targets,
     load_target_units,
-    load_path_file,
+    extra_target_name,
     TERRAIN_THEMES,
-    TRAJ_TYPES,
     start_tracker_bridges,
 )
 
@@ -95,34 +90,31 @@ WORLD_MAP = {
         "target_model": "moving_target",
         "target_link":  "geranium_link",
         "target_drone": True,
-        "trajectory_drive": True,
+        # several targets: moving_target_<k> for k >= 2
+        "multi_target": True,
     },
     "collision_test": {
         "sim_world": "rocket_drone_collision_test_vis.sdf",
         "gz_name":   "collision_test",
         "target_model": "collision_test_target",
         "target_drone": True,
-        "static_target": True,
     },
     "windy_target": {
         "sim_world": "rocket_drone_windy_target_vis.sdf",
         "gz_name":   "windy_target",
         "target_model": "windy_target",
-        # Selectable target (balloon/prop_plane/stingjet), defaults to balloon. Its
-        # pose is driven by the wind (Lissajous drift / harmonic) thread on 9014.
+        # Selectable target (balloon/prop_plane/stingjet), defaults to balloon.
         "target_drone":   True,
         "default_target": "balloon",
-        "balloon_wind":   True,
     },
     "shake_test": {
         "sim_world": "rocket_drone_shake_test_vis.sdf",
         "gz_name":   "shake_test",
         # The kinematic IMU shake is BF-only (it lives in bf_sim_bridge); on the
-        # PX4 stack this world renders the drone static with a static balloon.
+        # PX4 stack this world renders the drone static with a fixed balloon.
         "target_model":  "shake_target",
         "target_drone":  True,
         "force_target":  "balloon",
-        "static_target": True,
     },
     "pilot_controlled_target": {
         "sim_world": "rocket_drone_pilot_target_vis.sdf",
@@ -130,10 +122,7 @@ WORLD_MAP = {
         "target_model": "pilot_target",
         "target_link":  "geranium_link",
         "target_drone": True,
-        # The target is manually steered by the standalone pilot_target.py tool
-        # (WASD / USB joystick -> UDP 9016, reset 9017, GT mirror 9018). The
-        # launcher starts NO drive thread for it.
-        "pilot_drive": True,
+        # Steered by the operator: pilot_target.py (the console) → its unit.
     },
 }
 
@@ -335,125 +324,17 @@ def parse_args():
     gps.add_argument("--alt", type=float, default=488.0,
                      help="GPS reference altitude AMSL in metres (default: 488.0)")
 
-    tgt = parser.add_argument_group("Target trajectory")
-    tgt.add_argument("--target-altitude", type=float, default=None,
-                     help="Target altitude in metres (moving_target: 50, balloon: 10)")
-    tgt.add_argument("--target-distance-x", type=float, default=None,
-                     help="Target initial X position in metres (default: 30)")
-    tgt.add_argument("--target-distance-y", type=float, default=None,
-                     help="Target initial Y position in metres (default: 0)")
-    tgt.add_argument("--target-speed", type=float, default=None,
-                     help="Target speed km/h along the moving_target trajectory (default: 18)")
-    tgt.add_argument("--target-orbit-radius", type=float, default=None,
-                     help="Park-chase orbit radius in metres (default: 30)")
-    tgt.add_argument("--target-orbit-center-x", type=float, default=None,
-                     help="Park-chase orbit centre X in metres relative to player spawn (default: 0)")
-    tgt.add_argument("--target-orbit-center-y", type=float, default=None,
-                     help="Park-chase orbit centre Y in metres relative to player spawn (default: 0)")
-    tgt.add_argument("--target-orbit-theta-deg", type=float, default=None,
-                     help="Park-chase target initial tangential angle theta in degrees "
-                          "(0 = +X from centre, 90 = +Y, default: 0)")
-    tgt.add_argument("--patrol-length", type=float, default=None,
-                     help="Patrol total distance in metres (default: 500)")
-    tgt.add_argument("--target-launch-offset", type=float, default=None,
-                     help="Patrol launch offset behind player in metres (default: 50)")
-    tgt.add_argument("--sine-amplitude-xy", type=float, default=None,
-                     help="Patrol lateral sine amplitude in metres (default: 0)")
-    tgt.add_argument("--sine-period-xy", type=float, default=None,
-                     help="Patrol lateral sine period in metres (default: 200)")
-    tgt.add_argument("--sine-amplitude-z", type=float, default=None,
-                     help="Patrol vertical sine amplitude in metres (default: 0)")
-    tgt.add_argument("--sine-period-z", type=float, default=None,
-                     help="Patrol vertical sine period in metres (default: 200)")
-    tgt.add_argument("--patrol-lateral-offset", type=float, default=None,
-                     help="Patrol lateral offset in metres so the target does not fly directly overhead (default: 0)")
-    tgt.add_argument("--patrol-rotation", type=float, default=None,
-                     help="Patrol path rotation in degrees clockwise when viewed from above (default: 0)")
-    # ── Moving-target parametric trajectory (oval / circle / line) ──
-    tgt.add_argument("--traj-type", choices=list(TRAJ_TYPES), default=None,
-                     help="Trajectory preset (oval | circle | line) — seeds the loop "
-                          "geometry; any loop param overrides it (default: oval)")
-    tgt.add_argument("--traj-rotation-deg", type=float, default=None,
-                     help="Trajectory rotation from the east axis in degrees, applied first (default: 0)")
-    tgt.add_argument("--traj-offset-ew", type=float, default=None,
-                     help="Target start offset EAST of the player in metres, after rotation (default: 0)")
-    tgt.add_argument("--traj-offset-ns", type=float, default=None,
-                     help="Target start offset NORTH of the player in metres, after rotation (default: 0)")
-    tgt.add_argument("--oval-ew-length", type=float, default=None,
-                     help="Loop straight E-W section length in metres (0 ⇒ no E-W straight)")
-    tgt.add_argument("--oval-ns-length", type=float, default=None,
-                     help="Loop straight N-S section length in metres (0 ⇒ no N-S straight)")
-    tgt.add_argument("--corner-radius", type=float, default=None,
-                     help="Loop rounded-corner radius in metres (0 ⇒ sharp; circle ⇒ the radius)")
+    tgt = parser.add_argument_group("Targets")
+    # Every world's targets are target UNITS (drone_stack target-<id>): each
+    # flies itself (betaloop/target_plan.py + target_generators.py); this
+    # launcher only renders their models where the plan spawns them.
+    tgt.add_argument("--target-units", default=None, metavar="UNITS.json",
+                     help="the world's targets: target_plan.py --units-out (or drone_ctl.py "
+                          "targets spec), a JSON list [{id, index, ip, spawn: {x, y, z, yaw}}]; "
+                          "index 1 = the world's target model, k >= 2 = moving_target_<k>. "
+                          "Without it the world's one target model sits at its default spot")
     tgt.add_argument("--player-heading-deg", type=float, default=None,
                      help="Player drone initial heading in degrees from east, CCW (default: 0)")
-    tgt.add_argument("--pilot-heading-deg", type=float, default=None,
-                     help="pilot_controlled_target: the target's initial heading in "
-                          "degrees from east, CCW — the world spawn yaw; must match "
-                          "pilot_target.py --initial-heading-deg (default: 0)")
-    tgt.add_argument("--traj-start-pos", type=float, default=None,
-                     help="Target start position along the loop, 0..1 of the perimeter (default: 0)")
-    tgt.add_argument("--traj-path-file", default=None, metavar="PATH.json",
-                     help="--traj-type path: the closed path's points, JSON "
-                          "{\"points\": [[east, north], ...]} (or a bare list) in metres "
-                          "about the path's centre; --traj-offset-ew/-ns place that centre, "
-                          "--traj-rotation-deg turns it, --corner-radius rounds each vertex")
-    tgt.add_argument("--traj-path-scale", type=float, default=None,
-                     help="--traj-type path: scale factor on the path's points (default: 1)")
-    tgt.add_argument("--traj-reverse", action="store_true",
-                     help="Reverse the target's travel direction along the loop")
-    tgt.add_argument("--extra-targets", default=None, metavar="TARGETS.json",
-                     help="Targets 2..N (moving_target): JSON list of per-target "
-                          "trajectory specs (keys as in leaf-sim-ui's moving_target "
-                          "store: traj_type, traj_rotation_deg, traj_offset_ew/ns, "
-                          "oval_ew_len, oval_ns_len, corner_radius, traj_start_pos, "
-                          "traj_reverse, target_speed [km/h], target_altitude [m], "
-                          "traj_perturb*). Same airframe as target 1.")
-    tgt.add_argument("--target-units", default=None, metavar="UNITS.json",
-                     help="moving_target: the targets are target UNITS (drone_stack "
-                          "target-<id> containers, `drone_ctl.py targets spec`): JSON list "
-                          "[{id, index, ip}]. Each flies its own DB mission and sends its "
-                          "pose + ground truth itself; this launcher only renders their "
-                          "models (target 1 + moving_target_<k>) and flies none of them.")
-    tgt.add_argument("--traj-perturb", action="store_true",
-                     help="Add sinusoidal perturbations about the nominal trajectory: a "
-                          "lateral weave + an altitude oscillation, with a flown attitude "
-                          "(pitch follows the climb, roll banks into the weave and the "
-                          "loop corners)")
-    tgt.add_argument("--traj-perturb-lat-amp", type=float, default=10.0,
-                     help="Perturbation: lateral weave amplitude in metres, left/right of "
-                          "the nominal track (default: 10)")
-    tgt.add_argument("--traj-perturb-lat-rate", type=float, default=0.1,
-                     help="Perturbation: lateral weave rate in Hz (default: 0.1)")
-    tgt.add_argument("--traj-perturb-vert-amp", type=float, default=5.0,
-                     help="Perturbation: altitude oscillation amplitude in metres about "
-                          "the nominal altitude (default: 5)")
-    tgt.add_argument("--traj-perturb-vert-rate", type=float, default=0.1,
-                     help="Perturbation: altitude oscillation rate in Hz (default: 0.1)")
-    tgt.add_argument("--traj-perturb-phase-deg", type=float, default=0.0,
-                     help="Perturbation: altitude phase offset vs the weave in degrees "
-                          "(default: 0)")
-    tgt.add_argument("--wind-intensity", type=float, default=2.0,
-                     help="Balloon lateral drift amplitude in metres (default: 2.0)")
-    tgt.add_argument("--wind-randomness", type=float, default=1.0,
-                     help="Balloon vertical bobbing amplitude in metres (default: 1.0)")
-    tgt.add_argument("--drift-speed", type=float, default=20.0,
-                     help="Balloon Lissajous frequency multiplier (default: 20.0)")
-    # Balloon simple-harmonic mode (about the target centre); per-axis amp + rate.
-    tgt.add_argument("--balloon-harmonic", action="store_true",
-                     help="Balloon: per-axis simple-harmonic oscillation about the "
-                          "target centre instead of the default Lissajous drift")
-    tgt.add_argument("--balloon-amp-x", type=float, default=10.0,
-                     help="Harmonic balloon X amplitude in metres (default: 10)")
-    tgt.add_argument("--balloon-amp-y", type=float, default=10.0,
-                     help="Harmonic balloon Y amplitude in metres (default: 10)")
-    tgt.add_argument("--balloon-rate-x", type=float, default=0.05,
-                     help="Harmonic balloon X oscillation rate in Hz (default: 0.05)")
-    tgt.add_argument("--balloon-rate-y", type=float, default=0.05,
-                     help="Harmonic balloon Y oscillation rate in Hz (default: 0.05)")
-    tgt.add_argument("--balloon-phase-y-deg", type=float, default=90.0,
-                     help="Harmonic balloon Y phase offset, degrees "
-                          "(90=circle/ellipse, 0=diagonal line; default: 90)")
     tgt.add_argument("--target-drone", choices=list(TARGET_REFS.keys()),
                      default=None,
                      help="Target drone model to track (default per world: balloon for "
@@ -480,37 +361,18 @@ def parse_args():
         or _entry.get("default_target")
         or DEFAULT_TARGET_DRONE
     )
-    # Targets 2..N (moving_target): flown by the trajectory thread, rendered by
-    # the world template, tracked by the OSD bridge. Ignored in other worlds.
-    args.extra_target_specs = (load_extra_targets(args.extra_targets)
-                               if args.extra_targets and _entry.get("trajectory_drive")
-                               else [])
-    # Target units (drone_stack target-<id>): every target of the world is
-    # flown by its own unit — the world gets exactly their models, nothing
-    # here flies them (no trajectory thread, no leader path files).
+    # The world's targets: each is flown by its own target unit; this launcher
+    # renders their models at the plan's spawn poses (index 1 = the world's
+    # target model, k >= 2 = moving_target_<k>, only where several fly).
     args.target_unit_list = []
-    if getattr(args, "target_units", None) and _entry.get("trajectory_drive"):
+    if getattr(args, "target_units", None) and _entry.get("target_model"):
         try:
-            args.target_unit_list, args.extra_target_specs = load_target_units(
-                args.target_units, args.extra_target_specs)
+            args.target_unit_list = load_target_units(args.target_units)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.error(f"--target-units: {exc}")
-    # Target 1 as a "path" trajectory: its points from --traj-path-file.
-    args.traj_path_points = None
-    if getattr(args, "traj_type", None) == "path" and _entry.get("trajectory_drive"):
-        if not args.traj_path_file:
-            parser.error("--traj-type path needs --traj-path-file")
-        try:
-            args.traj_path_points = load_path_file(args.traj_path_file)
-        except (OSError, ValueError) as exc:
-            parser.error(f"--traj-path-file: {exc}")
-
-    # shake_test: place the look-at balloon close and near drone height.
-    if args.world == "shake_test":
-        if args.target_distance_x is None:
-            args.target_distance_x = 8.0
-        if args.target_altitude is None:
-            args.target_altitude = 2.0
+        if len(args.target_unit_list) > 1 and not _entry.get("multi_target"):
+            parser.error(f"--target-units: {args.world} has ONE target "
+                         f"({len(args.target_unit_list)} given)")
 
     return args
 
@@ -591,15 +453,7 @@ def main():
     _sim_step = camera_visualization_step(args)
     world_vars = compute_world_vars(
         args.drone, args.world,
-        target_altitude=args.target_altitude,
-        target_speed=args.target_speed,
-        orbit_radius=args.target_orbit_radius,
-        orbit_center_x=getattr(args, "target_orbit_center_x", None),
-        orbit_center_y=getattr(args, "target_orbit_center_y", None),
-        orbit_theta_deg=getattr(args, "target_orbit_theta_deg", None),
-        patrol_length=args.patrol_length,
-        target_x=args.target_distance_x,
-        target_y=args.target_distance_y,
+        target_spawns=[u["spawn"] for u in args.target_unit_list],
         clouds=getattr(args, "clouds", True),
         cloud_density=getattr(args, "cloud_density", 0.7),
         cloud_darkness=getattr(args, "cloud_darkness", 0.0),
@@ -609,20 +463,7 @@ def main():
         target_drone=getattr(args, "target_drone", DEFAULT_TARGET_DRONE),
         target_scale=getattr(args, "target_scale", None),
         target_mesh_color=getattr(args, "target_mesh_color", None),
-        traj_type=getattr(args, "traj_type", None),
-        traj_rotation_deg=getattr(args, "traj_rotation_deg", None),
-        traj_offset_ew=getattr(args, "traj_offset_ew", None),
-        traj_offset_ns=getattr(args, "traj_offset_ns", None),
-        oval_ew_len=getattr(args, "oval_ew_length", None),
-        oval_ns_len=getattr(args, "oval_ns_length", None),
-        corner_radius=getattr(args, "corner_radius", None),
-        traj_start_pos=getattr(args, "traj_start_pos", None),
-        traj_reverse=getattr(args, "traj_reverse", False),
-        traj_path_points=getattr(args, "traj_path_points", None),
-        traj_path_scale=getattr(args, "traj_path_scale", None),
-        extra_targets=getattr(args, "extra_target_specs", []),
         player_heading_deg=getattr(args, "player_heading_deg", None),
-        pilot_heading_deg=getattr(args, "pilot_heading_deg", None),
         terrain_theme=getattr(args, "terrain_theme", None),
         terrain_trees=getattr(args, "terrain_trees", True),
         terrain_objects=getattr(args, "terrain_objects", True),
@@ -703,8 +544,8 @@ def main():
                     else world_entry.get("target_bbox"))
     if target_model:
         osd_args.extend(["--target-model", target_model])
-        for t in args.extra_target_specs:
-            osd_args.extend(["--extra-target-model", t["name"]])
+        for u in args.target_unit_list[1:]:
+            osd_args.extend(["--extra-target-model", extra_target_name(u["index"])])
         if target_link:
             osd_args.extend(["--target-link", target_link])
         if target_bbox:
@@ -717,68 +558,6 @@ def main():
     chase_bridge_proc = start_chase_bridge(args, pm)
     # Optional clean (no-OSD) tracker camera A / B feeds.
     start_tracker_bridges(args, pm)
-
-    # ── 5. Target trajectory threads ──
-    traj_stop = threading.Event()
-
-    if (world_entry.get("trajectory_drive") and world_entry.get("target_model")
-            and not args.target_unit_list):
-        speed_ms = (args.target_speed if args.target_speed is not None else 18.0) / 3.6
-        target_z = args.target_altitude if args.target_altitude is not None else 50.0
-        start_trajectory_thread(
-            traj_stop,
-            traj_type=getattr(args, "traj_type", None) or "oval",
-            speed_ms=speed_ms,
-            target_z=target_z,
-            rotation_deg=args.traj_rotation_deg if args.traj_rotation_deg is not None else 0.0,
-            offset_ew=args.traj_offset_ew if args.traj_offset_ew is not None else 0.0,
-            offset_ns=args.traj_offset_ns if args.traj_offset_ns is not None else 0.0,
-            oval_ew_len=args.oval_ew_length,
-            oval_ns_len=args.oval_ns_length,
-            corner_radius=args.corner_radius,
-            start_pos=args.traj_start_pos if args.traj_start_pos is not None else 0.0,
-            reverse=getattr(args, "traj_reverse", False),
-            path_points=getattr(args, "traj_path_points", None),
-            path_scale=args.traj_path_scale if args.traj_path_scale is not None else 1.0,
-            perturb=getattr(args, "traj_perturb", False),
-            perturb_lat_amp=getattr(args, "traj_perturb_lat_amp", 10.0),
-            perturb_lat_rate=getattr(args, "traj_perturb_lat_rate", 0.1),
-            perturb_vert_amp=getattr(args, "traj_perturb_vert_amp", 5.0),
-            perturb_vert_rate=getattr(args, "traj_perturb_vert_rate", 0.1),
-            perturb_phase_deg=getattr(args, "traj_perturb_phase_deg", 0.0),
-            extra_targets=getattr(args, "extra_target_specs", []),
-        )
-
-    elif world_entry.get("balloon_wind") and world_entry.get("target_model"):
-        target_x = args.target_distance_x if args.target_distance_x is not None else 30.0
-        target_y = args.target_distance_y if args.target_distance_y is not None else 0.0
-        target_z = args.target_altitude if args.target_altitude is not None else 10.0
-        start_balloon_thread(
-            traj_stop,
-            mean_x=target_x,
-            mean_y=target_y,
-            mean_z=target_z,
-            wind_intensity=args.wind_intensity,
-            wind_randomness=args.wind_randomness,
-            drift_speed=args.drift_speed,
-            harmonic=getattr(args, "balloon_harmonic", False),
-            amp_x=getattr(args, "balloon_amp_x", 10.0),
-            amp_y=getattr(args, "balloon_amp_y", 10.0),
-            rate_x=getattr(args, "balloon_rate_x", 0.05),
-            rate_y=getattr(args, "balloon_rate_y", 0.05),
-            phase_y_deg=getattr(args, "balloon_phase_y_deg", 90.0),
-        )
-
-    elif world_entry.get("static_target"):
-        # Fixed <include>d target (collision_test): publish its known ENU pose to
-        # the GT mirror port so sitl_redis_bridge's target:gps populates. Uses the
-        # same world_vars the world SDF was rendered from → drawn target == GT.
-        start_static_target_thread(
-            traj_stop,
-            x=world_vars["target_x"],
-            y=world_vars["target_y"],
-            z=world_vars["target_z"],
-        )
 
     # ── 6. Print status ──
     print()

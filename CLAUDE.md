@@ -1,5 +1,15 @@
 # CLAUDE.md — Agent Handover (`betaloop/`)
 
+## Session Addendum (2026-12-24) — targets out of the launchers; target_plan / generators / GPS errors
+
+- `start.py` / `start_px4.py`: `--target-units UNITS.json` ([{id, index, ip, spawn}]) in
+  EVERY world with a target model — they only spawn the models; every target flag /
+  thread is gone (trajectory, balloon, static, `--extra-targets`, `--fleet-target-mirror`).
+  `compute_world_vars(target_spawns=)` → `target_x/y/z/yaw` + `extra_targets`.
+- New: `target_plan.py` (the ONE plan + CLI), `target_generators.py` (static / wind /
+  pilot, exact ports of the old threads), `target_gps_errors.py` (noise + bias curve).
+- `TrajectoryFlyer(geom, speed, z)`: no perturbation; flown bank, `s` exposed.
+
 ## Session Addendum (2026-12-23b) — `--target-units` (targets flown by their own containers)
 
 - start.py / start_px4.py `--target-units UNITS.json` ([{id, index, ip}], index 1..N):

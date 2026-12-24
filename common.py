@@ -1467,15 +1467,7 @@ def default_target_altitude(world_name: str) -> float:
 def compute_world_vars(
     drone: str,
     world_name: str,
-    target_altitude: float | None = None,
-    target_speed: float | None = None,
-    orbit_radius: float | None = None,
-    orbit_center_x: float | None = None,
-    orbit_center_y: float | None = None,
-    orbit_theta_deg: float | None = None,
-    patrol_length: float | None = None,
-    target_x: float | None = None,
-    target_y: float | None = None,
+    target_spawns: list | None = None,
     clouds: bool = True,
     cloud_density: float = 0.7,
     cloud_darkness: float = 0.0,
@@ -1485,20 +1477,7 @@ def compute_world_vars(
     target_drone: str = DEFAULT_TARGET_DRONE,
     target_scale: float | None = None,
     target_mesh_color: str | None = None,
-    traj_type: str | None = None,
-    traj_rotation_deg: float | None = None,
-    traj_offset_ew: float | None = None,
-    traj_offset_ns: float | None = None,
-    oval_ew_len: float | None = None,
-    oval_ns_len: float | None = None,
-    corner_radius: float | None = None,
-    traj_start_pos: float | None = None,
-    traj_reverse: bool = False,
-    traj_path_points=None,
-    traj_path_scale: float | None = None,
-    extra_targets: list | None = None,
     player_heading_deg: float | None = None,
-    pilot_heading_deg: float | None = None,
     terrain_theme: str | None = None,
     sky_brightness: float | None = None,
     terrain_trees: bool = True,
@@ -1542,71 +1521,30 @@ def compute_world_vars(
     _pedestal_radius = pedestal_radius if pedestal_radius is not None else 0.5
     _pedestal_height = pedestal_height if pedestal_height is not None else 0.30
 
-    _orbit_radius = orbit_radius if orbit_radius is not None else 30.0
-    _orbit_cx = orbit_center_x if orbit_center_x is not None else 0.0
-    _orbit_cy = orbit_center_y if orbit_center_y is not None else 0.0
-    _orbit_theta_deg = orbit_theta_deg if orbit_theta_deg is not None else 0.0
-    _orbit_theta_rad = math.radians(_orbit_theta_deg)
-    speed_kmh = target_speed if target_speed is not None else 5.4
-    orbit_speed = (speed_kmh / 3.6) / _orbit_radius
-
-    _patrol_length = patrol_length if patrol_length is not None else 500.0
-    patrol_speed_kmh = target_speed if target_speed is not None else 20.0
-    patrol_speed_ms = patrol_speed_kmh / 3.6
-
-    _target_x = target_x if target_x is not None else 30.0
-    _target_y = target_y if target_y is not None else 0.0
-    _target_z = (target_altitude if target_altitude is not None
-                 else default_target_altitude(world_name))
-
-    # Parametric trajectory spawn pose (moving_target world): place the target
-    # model at s=0 of the trajectory so it appears where the thread first drives
-    # it. None args fall back to per-shape defaults (mirrors trajectory_sample).
-    _def = lambda v, d: v if v is not None else d
-    _player_heading = _def(player_heading_deg, 0.0)
-    _ew, _ns, _cr = resolve_loop_geom(traj_type, oval_ew_len, oval_ns_len, corner_radius)
-    _spawn_x, _spawn_y, _spawn_yaw = trajectory_start_pose(
-        rotation_deg=_def(traj_rotation_deg, 0.0),
-        offset_ew=_def(traj_offset_ew, 0.0),
-        offset_ns=_def(traj_offset_ns, 0.0),
-        oval_ew_len=_ew, oval_ns_len=_ns, corner_radius=_cr,
-        start_pos=_def(traj_start_pos, 0.0), reverse=bool(traj_reverse),
-        **({"path_points": traj_path_points, "path_scale": _def(traj_path_scale, 1.0)}
-           if traj_type == "path" and traj_path_points else {}),
-    )
+    # Target spawn poses (Gazebo, until each target unit's first packet): the
+    # --target-units file's `spawn` per target (betaloop/target_plan.py); a
+    # bare launch without units spawns target 1 at the old default spot.
+    _spawns = list(target_spawns or [])
+    if not _spawns:
+        _spawns = [{"x": 30.0, "y": 0.0, "z": default_target_altitude(world_name), "yaw": 0.0}]
+    _s1 = _spawns[0]
+    _player_heading = player_heading_deg if player_heading_deg is not None else 0.0
 
     return {
         "drone_uri": ref["model_uri"],
         "drone_vis_uri": ref["model_vis_uri"],
         "drone_name": drone,
-        "orbit_speed": orbit_speed,
-        "orbit_radius": _orbit_radius,
-        "orbit_center_x": _orbit_cx,
-        "orbit_center_y": _orbit_cy,
-        "orbit_theta_deg": _orbit_theta_deg,
-        "orbit_theta_rad": _orbit_theta_rad,
-        "orbit_spawn_x": _orbit_cx + _orbit_radius * math.cos(_orbit_theta_rad),
-        "orbit_spawn_y": _orbit_cy + _orbit_radius * math.sin(_orbit_theta_rad),
-        "orbit_spawn_yaw": _orbit_theta_rad + math.pi / 2,
-        "target_altitude": _target_z,
-        "target_x": _target_x, "target_y": _target_y, "target_z": _target_z,
-        # Parametric trajectory (moving_target world) spawn + player heading.
-        "target_spawn_x": _spawn_x,
-        "target_spawn_y": _spawn_y,
-        "target_spawn_yaw": _spawn_yaw,
-        # Targets 2..N (moving_target): name, pose port and s=0 spawn pose.
+        # Target 1 (the world's target model) and targets 2..N
+        # (moving_target_<k>, pose port 9050+k) at their spawn poses.
+        "target_x": float(_s1["x"]), "target_y": float(_s1["y"]),
+        "target_z": float(_s1["z"]), "target_yaw": float(_s1.get("yaw", 0.0)),
         "extra_targets": [
-            dict(zip(("x", "y", "yaw"), trajectory_start_pose(**_spec_geom(t))),
-                 name=t["name"], port=t["udp_port"], z=t["target_z"])
-            for t in (extra_targets or [])
+            dict(name=extra_target_name(k), port=EXTRA_TARGET_PORT_BASE + k,
+                 x=float(sp["x"]), y=float(sp["y"]), z=float(sp["z"]),
+                 yaw=float(sp.get("yaw", 0.0)))
+            for k, sp in enumerate(_spawns[1:], start=2)
         ],
         "player_heading_rad": math.radians(_player_heading),
-        # Pilot-controlled target (pilot_controlled_target world): spawn yaw of
-        # the manually steered target — must match pilot_target.py's
-        # --initial-heading-deg so the model faces where it first flies.
-        "pilot_spawn_yaw": math.radians(_def(pilot_heading_deg, 0.0)),
-        "patrol_length": _patrol_length,
-        "patrol_speed_ms": patrol_speed_ms,
         "clouds": clouds,
         "cloud_density": float(cloud_density),
         "cloud_darkness": float(cloud_darkness),
@@ -1927,11 +1865,12 @@ def start_lamp_bridges(args, pm, lamps: list, gz_world: str) -> None:
 
 
 def start_udp_fanout(stop: threading.Event, listen_port: int, dests: list,
-                     listen_host: str = "127.0.0.1") -> threading.Thread:
+                     listen_host: str = "0.0.0.0") -> threading.Thread:
     """Relay every datagram arriving on listen_host:listen_port to each of
     `dests` [(ip, port), ...]. Fleet mode uses it for the target ground-truth
-    mirror (TARGET_MIRROR_PORT): the target threads / pilot_target.py send to
-    127.0.0.1, while each drone's sitl_redis_bridge listens on <drone IP>:9018.
+    mirror (TARGET_MIRROR_PORT): the target units send to the world side
+    (<simnet prefix>.254), while each drone's sitl_redis_bridge listens on
+    <drone IP>:9018.
     """
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.bind((listen_host, listen_port))   # no SO_REUSEADDR: a second listener must fail
@@ -2758,25 +2697,25 @@ def start_tracker_bridges(args, pm: ProcessManager, model=None, gz_world=None,
         pm.spawn(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-# ── Target Trajectory Threads ─────────────────────────────────────────────────
+# ── Targets ───────────────────────────────────────────────────────────────────
+# Every world's target is a target UNIT (drone_stack target-<id>, its own
+# container; betaloop/target_plan.py + target_generators.py) that sends its own
+# pose and ground truth; the launchers only render the models.
 
 # UDP ports — must match ExternalPosePlugin <listen_port> in world SDF files.
-TARGET_UDP_PORT = 9016
-TARGET_RESET_PORT = 9017
-# Mirror port: every VisualPosePacket sent to TARGET_UDP_PORT (which Gazebo's
-# ExternalPosePlugin owns exclusively) is also sent here so sitl_redis_bridge
-# and any other observers can read ground-truth target pose without colliding
-# with Gazebo on 9016.
+TARGET_UDP_PORT = 9016          # target 1's pose, every world
+TARGET_RESET_PORT = 9017        # world reset → each target unit (reset_world --target-hosts)
+# Mirror port: every target's pose is also sent here (the world side, host)
+# so sitl_redis_bridge and other observers read the ground truth without
+# colliding with Gazebo on 9016.
 TARGET_MIRROR_PORT = 9018
 
 # ── Multiple targets (moving_target) ─────────────────────────────────────────
-# Target 1 is the classic one: model `moving_target`, pose UDP 9016, and a
-# 72-byte packet on the GT mirror 9018 — every existing consumer keeps working
-# untouched. Target k ≥ 2: model `moving_target_<k>`, pose UDP
+# Target 1: the world's target model, pose UDP 9016, a 72-byte packet on the GT
+# mirror 9018. Target k ≥ 2: model `moving_target_<k>`, pose UDP
 # EXTRA_TARGET_PORT_BASE + k, and on the SAME mirror port a 76-byte INDEXED
 # packet (the 72-byte VisualPosePacket + u32 target index k), which consumers
-# that only accept 72 bytes ignore. One trajectory thread flies them all, so
-# the one reset port (9017) re-homes every target together.
+# that only accept 72 bytes ignore.
 EXTRA_TARGET_PORT_BASE = 9050
 MAX_TARGETS = 8
 TARGET_INDEXED_STRUCT = struct.Struct("<Qd3d4dI")   # 76 bytes
@@ -2786,70 +2725,12 @@ def extra_target_name(k: int) -> str:
     return f"moving_target_{int(k)}"
 
 
-def load_extra_targets(path) -> list:
-    """Read the extra-targets JSON (a list of per-target dicts, keyed like the
-    moving_target store: traj_type, traj_rotation_deg, traj_offset_ew/ns,
-    oval_ew_len, oval_ns_len, corner_radius, traj_start_pos, traj_reverse,
-    target_speed [km/h], target_altitude [m], traj_perturb*). Entry i becomes
-    target k = i + 2. Missing keys take the single-target defaults."""
-    if not path:
-        return []
-    import json
-    with open(path, encoding="utf-8") as f:
-        specs = json.load(f)
-    return parse_extra_targets(specs, path)
-
-
-def parse_extra_targets(specs, path="extra targets") -> list:
-    """load_extra_targets on an already-read list."""
-    if not isinstance(specs, list):
-        raise ValueError(f"{path}: expected a JSON list of target specs")
-    if len(specs) > MAX_TARGETS - 1:
-        raise ValueError(f"{path}: at most {MAX_TARGETS - 1} extra targets "
-                         f"({MAX_TARGETS} in total)")
-    out = []
-    for i, sp in enumerate(specs):
-        k = i + 2
-        g = lambda key, d: sp.get(key) if sp.get(key) is not None else d
-        if g("traj_type", "oval") == "path" and not normalize_path_points(sp.get("traj_path_points")):
-            raise ValueError(f"{path}: target {k} is a path with fewer than "
-                             f"{PATH_MIN_POINTS} points (traj_path_points)")
-        out.append({
-            "index": k, "name": extra_target_name(k),
-            "udp_port": EXTRA_TARGET_PORT_BASE + k,
-            "traj_type": g("traj_type", "oval"),
-            "rotation_deg": float(g("traj_rotation_deg", 0.0)),
-            "offset_ew": float(g("traj_offset_ew", 0.0)),
-            "offset_ns": float(g("traj_offset_ns", 0.0)),
-            "oval_ew_len": sp.get("oval_ew_len"),
-            "oval_ns_len": sp.get("oval_ns_len"),
-            "corner_radius": sp.get("corner_radius"),
-            "path_points": (normalize_path_points(sp.get("traj_path_points"))
-                            if g("traj_type", "oval") == "path" else None),
-            "path_scale": float(g("traj_path_scale", 1.0)),
-            "start_pos": float(g("traj_start_pos", 0.0)),
-            "reverse": bool(g("traj_reverse", False)),
-            "speed_ms": float(g("target_speed", 18.0)) / 3.6,
-            "target_z": float(g("target_altitude", 50.0)),
-            "perturb": bool(g("traj_perturb", False)),
-            "perturb_lat_amp": float(g("traj_perturb_lat_amp", 10.0)),
-            "perturb_lat_rate": float(g("traj_perturb_lat_rate", 0.1)),
-            "perturb_vert_amp": float(g("traj_perturb_vert_amp", 5.0)),
-            "perturb_vert_rate": float(g("traj_perturb_vert_rate", 0.1)),
-            "perturb_phase_deg": float(g("traj_perturb_phase_deg", 0.0)),
-        })
-    return out
-
-
-def load_target_units(path, extra_specs) -> tuple:
-    """Targets flown by target UNITS (drone_stack target-<id> containers:
-    each flies its own DB mission and sends its pose / ground truth itself).
-    ``path`` = JSON list [{id, index, ip}] (``drone_ctl.py targets spec``),
-    index 1..N = the world's targets in order. Returns (units, extra_specs):
-    the world then has exactly N targets — target 1 + ``extra_specs`` (the
-    given ones, cut or padded with default specs; only their spawn pose
-    matters, the unit moves the model on its first packet) — and nothing in
-    the launcher flies them."""
+def load_target_units(path) -> list:
+    """The world's targets as target UNITS (drone_stack target-<id>
+    containers, each flying itself): ``path`` = JSON list [{id, index, ip,
+    spawn: {x, y, z, yaw}}] (betaloop/target_plan.py --units-out, or
+    ``drone_ctl.py targets spec``), index 1..N = the world's targets in order.
+    The launcher only renders their models at those spawn poses."""
     import json
     with open(path, encoding="utf-8") as f:
         units = json.load(f)
@@ -2859,13 +2740,12 @@ def load_target_units(path, extra_specs) -> tuple:
     for i, u in enumerate(sorted(units, key=lambda u: int(u.get("index", 0)))):
         if int(u.get("index", 0)) != i + 1:
             raise ValueError(f"{path}: target unit indices must be 1..{len(units)}")
-        out.append({"id": int(u["id"]), "index": i + 1, "ip": str(u["ip"])})
+        sp = u["spawn"]
+        out.append({"id": int(u["id"]), "index": i + 1, "ip": str(u["ip"]),
+                    "spawn": {k: float(sp.get(k, 0.0)) for k in ("x", "y", "z", "yaw")}})
     if len(out) > MAX_TARGETS:
         raise ValueError(f"{path}: at most {MAX_TARGETS} targets")
-    specs = list(extra_specs or [])[:len(out) - 1]
-    if len(specs) < len(out) - 1:
-        specs += parse_extra_targets([{}] * (len(out) - 1))[len(specs):]
-    return out, specs
+    return out
 
 
 def load_path_file(path) -> tuple:
@@ -2879,21 +2759,6 @@ def load_path_file(path) -> tuple:
     if pts is None:
         raise ValueError(f"{path}: a path needs at least {PATH_MIN_POINTS} distinct points")
     return pts
-
-
-def _spec_geom(spec: dict) -> dict:
-    """trajectory_sample kwargs for one target spec (load_extra_targets)."""
-    ew, ns, cr = resolve_loop_geom(spec["traj_type"], spec.get("oval_ew_len"),
-                                   spec.get("oval_ns_len"), spec.get("corner_radius"))
-    geom = dict(rotation_deg=spec["rotation_deg"], offset_ew=spec["offset_ew"],
-                offset_ns=spec["offset_ns"], oval_ew_len=ew, oval_ns_len=ns,
-                corner_radius=cr, start_pos=spec["start_pos"], reverse=spec["reverse"])
-    if spec.get("path_points"):
-        geom.update(path_points=spec["path_points"], path_scale=spec.get("path_scale", 1.0))
-    return geom
-
-
-LEADER_PATH_DIR = "/dev/shm/leaf_sim"   # host /dev/shm = every fleet drone's /dev/shm
 
 
 LEADER_PATH_CORNER_STEP_DEG = 2.5   # < 3 deg: HEAR_FC's LeaderPath::rounded leaves such vertices as they are
@@ -2961,268 +2826,6 @@ def _path_leader_points(geom: dict) -> list:
         if not out or math.hypot(e - out[-1][0], n_ - out[-1][1]) > 1e-6:
             out.append((e, n_))
     return out
-
-
-def write_leader_path_file(sysid: int, latlon, directory: str = LEADER_PATH_DIR,
-                           writer: str = "betaloop") -> str:
-    """Write ONE target's leader path ``<directory>/leader_path_<sysid>.txt``
-    (``sysid N``, ``closed 1``, then ``lat lon`` per line) atomically; returns
-    its path. The format write_leader_path_files and a target unit's own flyer
-    (drone_stack/target_flyer.py) share."""
-    os.makedirs(directory, exist_ok=True)
-    lines = [f"# leader path written by {writer} for target sysid {int(sysid)}",
-             f"sysid {int(sysid)}", "closed 1"]
-    lines += [f"{lat:.9f} {lon:.9f}" for lat, lon in latlon]
-    path = os.path.join(directory, f"leader_path_{int(sysid)}.txt")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
-    return path
-
-
-def write_leader_path_files(targets, home_lat: float, home_lon: float,
-                            directory: str = LEADER_PATH_DIR, keep=()) -> list:
-    """Write each target's planned path for HEAR_FC's leader path prior
-    (PlanarPathPredictor, config-leader_follower_planar prior_path_file, or the Controller
-    Dashboard Prior Path tab's "Sim target" source):
-    ``<directory>/leader_path_<sysid>.txt`` = ``sysid N``, ``closed 1``, then
-    ``lat lon`` per line (sim_geodetic = the inverse of HEAR_FC's projection, about
-    the same home as the target's GPS). ``targets`` = [(sysid, geom dict)].
-    Removes this directory's other leader_path_*.txt first (a stale file would
-    describe a target that no longer flies that loop). Atomic per file (rename),
-    so the FC never reads half a path. ``keep`` = sysids whose files someone
-    else writes (a target unit's own flyer): never removed. Returns the files
-    written."""
-    import glob
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from sim_geodetic import enu_to_latlon
-    os.makedirs(directory, exist_ok=True)
-    wanted = {int(sysid) for sysid, _ in targets} | {int(k) for k in keep}
-    for old in glob.glob(os.path.join(directory, "leader_path_*.txt")):
-        try:
-            if int(os.path.basename(old)[len("leader_path_"):-4]) not in wanted:
-                os.unlink(old)
-        except (ValueError, OSError):
-            pass
-    written = []
-    for sysid, geom in targets:
-        latlon = [enu_to_latlon(home_lat, home_lon, e, n) for e, n in leader_path_points(geom)]
-        written.append(write_leader_path_file(sysid, latlon, directory))
-    return written
-
-
-def remove_leader_path_files(paths) -> None:
-    for path in paths:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-
-
-def start_orbit_thread(
-    stop_event: threading.Event,
-    orbit_radius: float = 30.0,
-    orbit_omega: float = 0.05,
-    target_z: float = 50.0,
-    udp_port: int = TARGET_UDP_PORT,
-    reset_port: int = TARGET_RESET_PORT,
-    orbit_center_x: float = 0.0,
-    orbit_center_y: float = 0.0,
-    orbit_theta_deg: float = 0.0,
-) -> threading.Thread:
-    """Spawn a daemon thread that drives a circular orbit via UDP.
-
-    Sends a 72-byte VisualPosePacket at ~60 Hz to ``udp_port``.
-    Listens on ``reset_port`` for reset signals.
-    Returns the started thread.
-    """
-
-    def _orbit_loop():
-        interval = 1.0 / 60
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr = ("127.0.0.1", udp_port)
-        mirror_addr = ("127.0.0.1", TARGET_MIRROR_PORT)
-        packer = struct.Struct("<Qd3d4d")
-        seq = 0
-        t0 = time.monotonic()
-        theta = math.radians(orbit_theta_deg)
-        theta0 = theta
-        t_prev = t0
-
-        rst_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        rst_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        rst_sock.bind(("0.0.0.0", reset_port))
-        rst_sock.setblocking(False)
-
-        log.info("Orbit thread: R=%.1fm omega=%.4f rad/s alt=%.0fm center=(%.1f,%.1f) theta0=%.1fdeg (port %d)",
-                 orbit_radius, orbit_omega, target_z,
-                 orbit_center_x, orbit_center_y, orbit_theta_deg, udp_port)
-
-        while not stop_event.is_set():
-            try:
-                while True:
-                    rst_sock.recv(64)
-                    theta = theta0
-                    t_prev = time.monotonic()
-                    log.info("Orbit thread: reset to theta=%.1fdeg", orbit_theta_deg)
-            except BlockingIOError:
-                pass
-
-            t_now = time.monotonic()
-            dt = t_now - t_prev
-            t_prev = t_now
-            theta += orbit_omega * dt
-
-            x = orbit_center_x + orbit_radius * math.cos(theta)
-            y = orbit_center_y + orbit_radius * math.sin(theta)
-            yaw = theta + math.pi / 2
-            qw = math.cos(yaw / 2)
-            qz = math.sin(yaw / 2)
-
-            pkt = packer.pack(seq, t_now - t0, x, y, target_z,
-                              qw, 0.0, 0.0, qz)
-            try:
-                sock.sendto(pkt, addr)
-            except OSError:
-                pass
-            try:
-                sock.sendto(pkt, mirror_addr)
-            except OSError:
-                pass
-            seq += 1
-            stop_event.wait(timeout=interval)
-
-        sock.close()
-        rst_sock.close()
-
-    t = threading.Thread(target=_orbit_loop, daemon=True, name="orbit")
-    t.start()
-    return t
-
-
-def start_patrol_thread(
-    stop_event: threading.Event,
-    patrol_length: float = 500.0,
-    launch_offset: float = 50.0,
-    speed_ms: float = 5.56,
-    target_z: float = 100.0,
-    sine_amp_xy: float = 0.0,
-    sine_period_xy: float = 200.0,
-    sine_amp_z: float = 0.0,
-    sine_period_z: float = 200.0,
-    lateral_offset: float = 0.0,
-    rotation_deg: float = 0.0,
-    udp_port: int = TARGET_UDP_PORT,
-    reset_port: int = TARGET_RESET_PORT,
-) -> threading.Thread:
-    """Spawn a daemon thread that drives a triangle-wave patrol via UDP.
-
-    The target starts at x = -launch_offset (behind the player), flies forward
-    the full patrol_length to x = patrol_length - launch_offset, then returns.
-
-    ``lateral_offset`` shifts the whole patrol track sideways in metres (applied
-    in the patrol-local Y before rotation) so the target does not fly directly
-    overhead. ``rotation_deg`` rotates the entire patrol path clockwise when
-    viewed from above (i.e. negative yaw in ENU). Defaults of 0 keep the
-    legacy straight-ahead behaviour.
-
-    Sends a 72-byte VisualPosePacket at ~60 Hz to ``udp_port``.
-    Listens on ``reset_port`` for reset signals.
-    Returns the started thread.
-    """
-
-    def _patrol_loop():
-        interval = 1.0 / 60
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr = ("127.0.0.1", udp_port)
-        mirror_addr = ("127.0.0.1", TARGET_MIRROR_PORT)
-        packer = struct.Struct("<Qd3d4d")
-        seq = 0
-        t0 = time.monotonic()
-        t_prev = t0
-        x_min = -launch_offset
-        x_max = patrol_length - launch_offset
-        x = x_min
-        direction = 1.0
-
-        # Clockwise (from above) in ENU = negative yaw about +Z.
-        theta = -math.radians(rotation_deg)
-        c_t, s_t = math.cos(theta), math.sin(theta)
-        # Yaw quaternions about +Z for the two travel directions.
-        half = theta * 0.5
-        qw_fwd, qz_fwd = math.cos(half), math.sin(half)
-        half_rev = (theta + math.pi) * 0.5
-        qw_rev, qz_rev = math.cos(half_rev), math.sin(half_rev)
-        qw, qz = qw_fwd, qz_fwd
-
-        rst_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        rst_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        rst_sock.bind(("0.0.0.0", reset_port))
-        rst_sock.setblocking(False)
-
-        omega_xy = (2.0 * math.pi / sine_period_xy) if sine_period_xy > 0 else 0.0
-        omega_z = (2.0 * math.pi / sine_period_z) if sine_period_z > 0 else 0.0
-
-        log.info("Patrol thread: length=%.0fm offset=%.0fm [%.0f..%.0f] speed=%.1f m/s alt=%.0fm lat=%.1fm rot=%.1f° (port %d)",
-                 patrol_length, launch_offset, x_min, x_max, speed_ms, target_z,
-                 lateral_offset, rotation_deg, udp_port)
-
-        while not stop_event.is_set():
-            try:
-                while True:
-                    rst_sock.recv(64)
-                    x = x_min
-                    direction = 1.0
-                    qw, qz = qw_fwd, qz_fwd
-                    t_prev = time.monotonic()
-                    log.info("Patrol thread: reset to x=%.0f", x_min)
-            except BlockingIOError:
-                pass
-
-            t_now = time.monotonic()
-            dt = t_now - t_prev
-            t_prev = t_now
-
-            x += direction * speed_ms * dt
-            if x >= x_max:
-                x = x_max
-                direction = -1.0
-                qw, qz = qw_rev, qz_rev
-            elif x <= x_min:
-                x = x_min
-                direction = 1.0
-                qw, qz = qw_fwd, qz_fwd
-
-            y_local = lateral_offset
-            if sine_amp_xy:
-                y_local += sine_amp_xy * math.sin(omega_xy * x)
-            z_offset = sine_amp_z * math.sin(omega_z * x) if sine_amp_z else 0.0
-
-            # Rotate (x, y_local) clockwise from above by rotation_deg.
-            x_world = x * c_t - y_local * s_t
-            y_world = x * s_t + y_local * c_t
-
-            pkt = packer.pack(seq, t_now - t0, x_world, y_world, target_z + z_offset,
-                              qw, 0.0, 0.0, qz)
-            try:
-                sock.sendto(pkt, addr)
-            except OSError:
-                pass
-            try:
-                sock.sendto(pkt, mirror_addr)
-            except OSError:
-                pass
-            seq += 1
-            stop_event.wait(timeout=interval)
-
-        sock.close()
-        rst_sock.close()
-
-    t = threading.Thread(target=_patrol_loop, daemon=True, name="patrol")
-    t.start()
-    return t
 
 
 # ── Parametric target trajectory (unified moving_target world) ────────────────
@@ -3462,7 +3065,7 @@ def _euler_zyx_to_quat(roll, pitch, yaw):
     Sign conventions that matter here (right-hand rule, body FLU, world ENU):
     +pitch tips the nose DOWN (forward vector z = -sin(pitch)), +roll lifts the
     LEFT wing (= banking right). Callers must negate accordingly — see
-    start_trajectory_thread's attitude block.
+    TrajectoryFlyer.step's attitude block.
     """
     cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
     cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
@@ -3475,202 +3078,39 @@ def _euler_zyx_to_quat(roll, pitch, yaw):
 
 _TRAJ_BANK_TAU = 0.3            # s — attitude smoothing (curvature is a step function)
 _TRAJ_ROLL_MAX = math.radians(60.0)
-_TRAJ_PITCH_MAX = math.radians(45.0)
 _TRAJ_G = 9.80665
 
+
 class TrajectoryFlyer:
-    """One target's state along its loop (arc length, perturbation clock,
-    finite-difference attitude). ``geom`` = trajectory_sample kwargs.
+    """One target's state along its loop (arc length + finite-difference
+    attitude). ``geom`` = trajectory_sample kwargs.
 
-    Shared by start_trajectory_thread (every target it flies) and the target
-    unit's own flyer (drone_stack/target_flyer.py), so a target flies the same
-    path and attitude wherever it runs. ``step(dt)`` -> (x, y, z, quat)."""
+    Flown by a waypoints target unit's flyer (drone_stack/target_flyer.py).
+    ``step(dt)`` -> (x, y, z, quat): yaw follows the track, roll = the
+    coordinated bank of its turns (Gazebo RPY signs: +pitch = nose DOWN, +roll
+    = left wing up = bank right; a left turn banks left), pitch 0 (constant
+    altitude). ``s`` = the arc length flown from the start point."""
 
-    def __init__(self, geom, speed_ms, target_z, perturb, lat_amp, lat_rate,
-                 vert_amp, vert_rate, phase_deg):
+    def __init__(self, geom, speed_ms, target_z):
         self.geom, self.speed_ms, self.target_z = geom, speed_ms, target_z
-        self.perturb = perturb
-        self.lat_amp, self.lat_rate = lat_amp, lat_rate
-        self.vert_amp, self.vert_rate = vert_amp, vert_rate
-        self.phase0 = math.radians(phase_deg)
         self.reset()
 
     def reset(self):
         self.s = 0.0
-        # Perturbation state: its own clock (re-zeroed on reset, so the
-        # weave phase restarts with the lap) + the previous pose for
-        # finite-difference attitude + the smoothed roll/pitch.
-        self.pt = 0.0
         self.prev = None        # position jumps — a FD across it would spike
-        self.roll_f = self.pitch_f = 0.0
+        self.roll_f = 0.0
 
     def step(self, dt):
         self.s += self.speed_ms * dt
         x, y, yaw = trajectory_sample(self.s, **self.geom)
         z = self.target_z
-        if not self.perturb:
-            return x, y, z, (math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0))
-        self.pt += dt
-        lat = self.lat_amp * math.sin(2.0 * math.pi * self.lat_rate * self.pt)
-        vert = self.vert_amp * math.sin(
-            2.0 * math.pi * self.vert_rate * self.pt + self.phase0)
-        # lat > 0 = left of travel: left-perpendicular of the track
-        # heading is (-sin ψ, +cos ψ).
-        x += -lat * math.sin(yaw)
-        y += lat * math.cos(yaw)
-        z += vert
-        yaw_eff = yaw
         if self.prev is not None and dt > 1e-4:
-            vx = (x - self.prev[0]) / dt
-            vy = (y - self.prev[1]) / dt
-            vz = (z - self.prev[2]) / dt
-            vh = math.hypot(vx, vy)
-            if vh > 0.5:
-                yaw_eff = math.atan2(vy, vx)
-            dpsi = (yaw_eff - self.prev[3] + math.pi) % (2.0 * math.pi) - math.pi
-            # Gazebo RPY signs: +pitch = nose DOWN, +roll = left wing
-            # up = bank right; a left turn (ψ̇ > 0) banks left → both
-            # get a minus sign.
-            roll_raw = -math.atan2(vh * (dpsi / dt), _TRAJ_G)
-            pitch_raw = -math.atan2(vz, max(vh, 1.0))
+            dpsi = (yaw - self.prev + math.pi) % (2.0 * math.pi) - math.pi
+            roll_raw = -math.atan2(self.speed_ms * (dpsi / dt), _TRAJ_G)
             k = dt / (_TRAJ_BANK_TAU + dt)
             self.roll_f += k * (max(-_TRAJ_ROLL_MAX, min(_TRAJ_ROLL_MAX, roll_raw)) - self.roll_f)
-            self.pitch_f += k * (max(-_TRAJ_PITCH_MAX, min(_TRAJ_PITCH_MAX, pitch_raw))
-                                 - self.pitch_f)
-        self.prev = (x, y, z, yaw_eff)
-        return x, y, z, _euler_zyx_to_quat(self.roll_f, self.pitch_f, yaw_eff)
-
-
-def start_trajectory_thread(
-    stop_event: threading.Event,
-    traj_type: str = "oval",
-    speed_ms: float = 5.0,
-    target_z: float = 50.0,
-    rotation_deg: float = 0.0,
-    offset_ew: float = 0.0,
-    offset_ns: float = 0.0,
-    oval_ew_len: float | None = None,
-    oval_ns_len: float | None = None,
-    corner_radius: float | None = None,
-    start_pos: float = 0.0,
-    reverse: bool = False,
-    path_points=None,
-    path_scale: float = 1.0,
-    perturb: bool = False,
-    perturb_lat_amp: float = 10.0,
-    perturb_lat_rate: float = 0.1,
-    perturb_vert_amp: float = 5.0,
-    perturb_vert_rate: float = 0.1,
-    perturb_phase_deg: float = 0.0,
-    udp_port: int = TARGET_UDP_PORT,
-    reset_port: int = TARGET_RESET_PORT,
-    extra_targets: list = (),
-) -> threading.Thread:
-    """Drive the target along a parametric loop via UDP (unified world). The three
-    loop params fall back to the ``traj_type`` preset when None.
-
-    Sends a 72-byte VisualPosePacket at ~60 Hz to ``udp_port`` (+ mirror) and
-    listens on ``reset_port`` (a reset snaps the target back to ``s = 0``).
-
-    ``perturb`` adds sinusoidal perturbations about the nominal path — a lateral
-    weave (``perturb_lat_amp`` metres left/right of the track at
-    ``perturb_lat_rate`` Hz) and an altitude oscillation (``perturb_vert_amp`` /
-    ``perturb_vert_rate``, phase-shifted by ``perturb_phase_deg`` relative to the
-    weave) — and switches the packet from a yaw-only attitude to a full flown
-    one: yaw follows the actual velocity direction, pitch follows the climb
-    (nose up while rising), and roll is the coordinated-turn bank
-    ``-atan(v·ψ̇/g)`` from the turn rate, so the target banks into the weave AND
-    into the loop corners. Attitude is finite-differenced from the perturbed
-    position (one 1-pole filter, ``_BANK_TAU``, softens the curvature step at
-    corner entry) and clamped to ±60° roll / ±45° pitch. A world reset re-zeros
-    the perturbation phase along with ``s``.
-
-    ``extra_targets`` (from :func:`load_extra_targets`) are flown by the SAME
-    thread, each with its own loop/speed/altitude/perturbation, to its own
-    pose port, and mirrored as indexed 76-byte packets — one reset port then
-    re-homes every target at once.
-    """
-    _ew, _ns, _cr = resolve_loop_geom(traj_type, oval_ew_len, oval_ns_len, corner_radius)
-    geom = dict(rotation_deg=rotation_deg, offset_ew=offset_ew, offset_ns=offset_ns,
-                oval_ew_len=_ew, oval_ns_len=_ns, corner_radius=_cr,
-                start_pos=start_pos, reverse=reverse)
-    if traj_type == "path":
-        pts = normalize_path_points(path_points)
-        if pts is None:
-            raise ValueError(f"a path trajectory needs at least {PATH_MIN_POINTS} points")
-        geom.update(path_points=pts, path_scale=float(path_scale))
-
-    def _traj_loop():
-        interval = 1.0 / 60
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        mirror_addr = ("127.0.0.1", TARGET_MIRROR_PORT)
-        packer = struct.Struct("<Qd3d4d")
-        seq = 0
-        t0 = time.monotonic()
-        t_prev = t0
-        # (flyer, own pose address, target index); index 1 = the classic target.
-        flyers = [(TrajectoryFlyer(geom, speed_ms, target_z, perturb, perturb_lat_amp,
-                          perturb_lat_rate, perturb_vert_amp, perturb_vert_rate,
-                          perturb_phase_deg), ("127.0.0.1", udp_port), 1)]
-        for t in extra_targets:
-            flyers.append((TrajectoryFlyer(_spec_geom(t), t["speed_ms"], t["target_z"], t["perturb"],
-                                  t["perturb_lat_amp"], t["perturb_lat_rate"],
-                                  t["perturb_vert_amp"], t["perturb_vert_rate"],
-                                  t["perturb_phase_deg"]),
-                           ("127.0.0.1", t["udp_port"]), t["index"]))
-
-        rst_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        rst_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        rst_sock.bind(("0.0.0.0", reset_port))
-        rst_sock.setblocking(False)
-
-        log.info("Trajectory thread: %s speed=%.1f m/s alt=%.0fm rot=%.1f° "
-                 "offset=(%.0fE,%.0fN) (port %d)%s", traj_type, speed_ms, target_z,
-                 rotation_deg, offset_ew, offset_ns, udp_port,
-                 (f"  perturb lat={perturb_lat_amp:.1f}m@{perturb_lat_rate:.2f}Hz "
-                  f"vert={perturb_vert_amp:.1f}m@{perturb_vert_rate:.2f}Hz"
-                  if perturb else ""))
-        for t in extra_targets:
-            log.info("Trajectory thread: target %d %s speed=%.1f m/s alt=%.0fm rot=%.1f° "
-                     "centre=(%.0fE,%.0fN) (port %d)%s", t["index"], t["traj_type"],
-                     t["speed_ms"], t["target_z"], t["rotation_deg"], t["offset_ew"],
-                     t["offset_ns"], t["udp_port"], "  perturb" if t["perturb"] else "")
-
-        while not stop_event.is_set():
-            try:
-                while True:
-                    rst_sock.recv(64)
-                    for f, _, _ in flyers:
-                        f.reset()
-                    t_prev = time.monotonic()
-                    log.info("Trajectory thread: reset to start")
-            except BlockingIOError:
-                pass
-
-            t_now = time.monotonic()
-            dt = t_now - t_prev
-            t_prev = t_now
-            for f, addr, index in flyers:
-                x, y, z, (qw, qx, qy, qz) = f.step(dt)
-                pkt = packer.pack(seq, t_now - t0, x, y, z, qw, qx, qy, qz)
-                # Target 1 keeps the plain 72-byte mirror packet (every
-                # existing consumer); targets 2.. are tagged with their index.
-                mpkt = pkt if index == 1 else TARGET_INDEXED_STRUCT.pack(
-                    seq, t_now - t0, x, y, z, qw, qx, qy, qz, index)
-                for dst, data in ((addr, pkt), (mirror_addr, mpkt)):
-                    try:
-                        sock.sendto(data, dst)
-                    except OSError:
-                        pass
-            seq += 1
-            stop_event.wait(timeout=interval)
-
-        sock.close()
-        rst_sock.close()
-
-    t = threading.Thread(target=_traj_loop, daemon=True, name="trajectory")
-    t.start()
-    return t
+        self.prev = yaw
+        return x, y, z, _euler_zyx_to_quat(self.roll_f, 0.0, yaw)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3998,148 +3438,4 @@ def start_launcher_course_thread(stop_event: threading.Event, rigs: list,
     return t
 
 
-BALLOON_UDP_PORT = 9014
 
-
-def start_balloon_thread(
-    stop_event: threading.Event,
-    mean_x: float = 30.0,
-    mean_y: float = 0.0,
-    mean_z: float = 10.0,
-    wind_intensity: float = 2.0,
-    wind_randomness: float = 1.0,
-    drift_speed: float = 20.0,
-    harmonic: bool = False,
-    amp_x: float = 10.0,
-    amp_y: float = 10.0,
-    rate_x: float = 0.05,
-    rate_y: float = 0.05,
-    phase_y_deg: float = 90.0,
-    udp_port: int = BALLOON_UDP_PORT,
-) -> threading.Thread:
-    """Spawn a daemon thread that drives balloon motion at ~60 Hz.
-
-    Sends a 72-byte VisualPosePacket to ``udp_port`` (Gazebo) and the GT mirror
-    port. Two motion models, both centred on ``(mean_x, mean_y, mean_z)``:
-
-    * ``harmonic=False`` (default): smooth multi-sine Lissajous *drift*
-      (``wind_intensity`` horizontal amp, ``wind_randomness`` vertical bob,
-      ``drift_speed`` rate).
-    * ``harmonic=True``: simple per-axis simple-harmonic motion about the centre —
-      ``x = cx + amp_x·sin(2π·rate_x·t)``,
-      ``y = cy + amp_y·sin(2π·rate_y·t + phase_y)``, ``z = cz`` (constant).
-      Rates are in Hz. Equal amp/rate with ``phase_y_deg=90`` traces a circle;
-      ``0`` a diagonal line; unequal rates a Lissajous figure.
-
-    Returns the started thread.
-    """
-
-    def _wind_loop():
-        interval = 1.0 / 60  # 60 Hz
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr = ("127.0.0.1", udp_port)
-        mirror_addr = ("127.0.0.1", TARGET_MIRROR_PORT)
-        packer = struct.Struct("<Qd3d4d")
-        seq = 0
-        t0 = time.monotonic()
-
-        if harmonic:
-            wx = 2.0 * math.pi * rate_x
-            wy = 2.0 * math.pi * rate_y
-            phy = math.radians(phase_y_deg)
-            log.info("Balloon harmonic (UDP:%d, GT mirror:%d): centre=(%.1f,%.1f,%.1f) "
-                     "amp=(%.1f,%.1f)m rate=(%.3f,%.3f)Hz phase_y=%.0f deg",
-                     udp_port, TARGET_MIRROR_PORT, mean_x, mean_y, mean_z,
-                     amp_x, amp_y, rate_x, rate_y, phase_y_deg)
-        else:
-            amp = wind_intensity
-            amp_z = wind_randomness
-            spd = drift_speed
-            px = [random.uniform(0, 2 * math.pi) for _ in range(3)]
-            py = [random.uniform(0, 2 * math.pi) for _ in range(3)]
-            pz = [random.uniform(0, 2 * math.pi) for _ in range(3)]
-            fx = [0.13 * spd, 0.31 * spd, 0.53 * spd]
-            fy = [0.17 * spd, 0.41 * spd, 0.67 * spd]
-            fz = [0.11 * spd, 0.29 * spd, 0.47 * spd]
-            log.info("Balloon drift (UDP:%d, GT mirror:%d): amp=%.1f m  bob=%.1f m  speed=%.1fx",
-                     udp_port, TARGET_MIRROR_PORT, amp, amp_z, spd)
-
-        while not stop_event.is_set():
-            t = time.monotonic() - t0
-
-            if harmonic:
-                bx = mean_x + amp_x * math.sin(wx * t)
-                by = mean_y + amp_y * math.sin(wy * t + phy)
-                bz = mean_z
-            else:
-                bx = mean_x + amp * (0.5 * math.sin(fx[0] * t + px[0])
-                                   + 0.3 * math.sin(fx[1] * t + px[1])
-                                   + 0.2 * math.sin(fx[2] * t + px[2]))
-                by = mean_y + amp * (0.5 * math.sin(fy[0] * t + py[0])
-                                   + 0.3 * math.sin(fy[1] * t + py[1])
-                                   + 0.2 * math.sin(fy[2] * t + py[2]))
-                bz = mean_z + amp_z * (0.4 * math.sin(fz[0] * t + pz[0])
-                                     + 0.35 * math.sin(fz[1] * t + pz[1])
-                                     + 0.25 * math.sin(fz[2] * t + pz[2]))
-
-            # identity quaternion (w=1, x=0, y=0, z=0)
-            pkt = packer.pack(seq, t, bx, by, bz, 1.0, 0.0, 0.0, 0.0)
-            try:
-                sock.sendto(pkt, addr)             # drive Gazebo's balloon ExternalPosePlugin
-                sock.sendto(pkt, mirror_addr)      # mirror to sitl_redis_bridge for target:gps GT
-            except OSError:
-                pass
-            seq += 1
-
-            stop_event.wait(timeout=interval)
-
-        sock.close()
-
-    t = threading.Thread(target=_wind_loop, daemon=True, name="balloon_wind")
-    t.start()
-    return t
-
-
-def start_static_target_thread(
-    stop_event: threading.Event,
-    x: float,
-    y: float,
-    z: float,
-    udp_port: int = TARGET_MIRROR_PORT,
-) -> threading.Thread:
-    """Publish a FIXED target's ground-truth pose to the redis GT bridge.
-
-    For worlds whose target is a static ``<include>``d model (e.g. collision_test)
-    Gazebo already places the object from the world SDF — no ExternalPosePlugin
-    drives it, so nothing would otherwise feed sitl_redis_bridge's ``target:gps``.
-    This emits the known static ENU position ``(x, y, z)`` as a 72-byte
-    VisualPosePacket at ~60 Hz to ``udp_port`` (the mirror/GT port only — it must
-    NOT touch Gazebo's 9016/9014, which the moving targets own). Returns the thread.
-    """
-
-    def _static_loop():
-        interval = 1.0 / 60
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        addr = ("127.0.0.1", udp_port)
-        packer = struct.Struct("<Qd3d4d")
-        seq = 0
-        t0 = time.monotonic()
-
-        log.info("Static target GT (UDP:%d): pos=(%.1f, %.1f, %.1f) ENU", udp_port, x, y, z)
-
-        while not stop_event.is_set():
-            t = time.monotonic() - t0
-            # identity quaternion (w=1, x=0, y=0, z=0); fixed position
-            pkt = packer.pack(seq, t, x, y, z, 1.0, 0.0, 0.0, 0.0)
-            try:
-                sock.sendto(pkt, addr)
-            except OSError:
-                pass
-            seq += 1
-            stop_event.wait(timeout=interval)
-
-        sock.close()
-
-    th = threading.Thread(target=_static_loop, daemon=True, name="static_target_gt")
-    th.start()
-    return th
