@@ -5,7 +5,9 @@ camera topic discovery, image-bridge metadata reading, cleanup, and target
 trajectory generation so that both BF and PX4 launchers stay in sync.
 """
 
+import bisect
 import fcntl
+import functools
 import filecmp
 import glob
 import logging
@@ -1492,6 +1494,8 @@ def compute_world_vars(
     corner_radius: float | None = None,
     traj_start_pos: float | None = None,
     traj_reverse: bool = False,
+    traj_path_points=None,
+    traj_path_scale: float | None = None,
     extra_targets: list | None = None,
     player_heading_deg: float | None = None,
     pilot_heading_deg: float | None = None,
@@ -1567,6 +1571,8 @@ def compute_world_vars(
         offset_ns=_def(traj_offset_ns, 0.0),
         oval_ew_len=_ew, oval_ns_len=_ns, corner_radius=_cr,
         start_pos=_def(traj_start_pos, 0.0), reverse=bool(traj_reverse),
+        **({"path_points": traj_path_points, "path_scale": _def(traj_path_scale, 1.0)}
+           if traj_type == "path" and traj_path_points else {}),
     )
 
     return {
@@ -2791,6 +2797,11 @@ def load_extra_targets(path) -> list:
     import json
     with open(path, encoding="utf-8") as f:
         specs = json.load(f)
+    return parse_extra_targets(specs, path)
+
+
+def parse_extra_targets(specs, path="extra targets") -> list:
+    """load_extra_targets on an already-read list."""
     if not isinstance(specs, list):
         raise ValueError(f"{path}: expected a JSON list of target specs")
     if len(specs) > MAX_TARGETS - 1:
@@ -2800,6 +2811,9 @@ def load_extra_targets(path) -> list:
     for i, sp in enumerate(specs):
         k = i + 2
         g = lambda key, d: sp.get(key) if sp.get(key) is not None else d
+        if g("traj_type", "oval") == "path" and not normalize_path_points(sp.get("traj_path_points")):
+            raise ValueError(f"{path}: target {k} is a path with fewer than "
+                             f"{PATH_MIN_POINTS} points (traj_path_points)")
         out.append({
             "index": k, "name": extra_target_name(k),
             "udp_port": EXTRA_TARGET_PORT_BASE + k,
@@ -2810,6 +2824,9 @@ def load_extra_targets(path) -> list:
             "oval_ew_len": sp.get("oval_ew_len"),
             "oval_ns_len": sp.get("oval_ns_len"),
             "corner_radius": sp.get("corner_radius"),
+            "path_points": (normalize_path_points(sp.get("traj_path_points"))
+                            if g("traj_type", "oval") == "path" else None),
+            "path_scale": float(g("traj_path_scale", 1.0)),
             "start_pos": float(g("traj_start_pos", 0.0)),
             "reverse": bool(g("traj_reverse", False)),
             "speed_ms": float(g("target_speed", 18.0)) / 3.6,
@@ -2824,13 +2841,56 @@ def load_extra_targets(path) -> list:
     return out
 
 
+def load_target_units(path, extra_specs) -> tuple:
+    """Targets flown by target UNITS (drone_stack target-<id> containers:
+    each flies its own DB mission and sends its pose / ground truth itself).
+    ``path`` = JSON list [{id, index, ip}] (``drone_ctl.py targets spec``),
+    index 1..N = the world's targets in order. Returns (units, extra_specs):
+    the world then has exactly N targets — target 1 + ``extra_specs`` (the
+    given ones, cut or padded with default specs; only their spawn pose
+    matters, the unit moves the model on its first packet) — and nothing in
+    the launcher flies them."""
+    import json
+    with open(path, encoding="utf-8") as f:
+        units = json.load(f)
+    if not isinstance(units, list) or not units:
+        raise ValueError(f"{path}: expected a non-empty JSON list of target units")
+    out = []
+    for i, u in enumerate(sorted(units, key=lambda u: int(u.get("index", 0)))):
+        if int(u.get("index", 0)) != i + 1:
+            raise ValueError(f"{path}: target unit indices must be 1..{len(units)}")
+        out.append({"id": int(u["id"]), "index": i + 1, "ip": str(u["ip"])})
+    if len(out) > MAX_TARGETS:
+        raise ValueError(f"{path}: at most {MAX_TARGETS} targets")
+    specs = list(extra_specs or [])[:len(out) - 1]
+    if len(specs) < len(out) - 1:
+        specs += parse_extra_targets([{}] * (len(out) - 1))[len(specs):]
+    return out, specs
+
+
+def load_path_file(path) -> tuple:
+    """Read a path trajectory file: JSON ``{"points": [[e, n], ...]}`` or a bare
+    list, metres about the path's centre. Returns normalized points (ValueError if
+    fewer than PATH_MIN_POINTS)."""
+    import json
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    pts = normalize_path_points(data.get("points") if isinstance(data, dict) else data)
+    if pts is None:
+        raise ValueError(f"{path}: a path needs at least {PATH_MIN_POINTS} distinct points")
+    return pts
+
+
 def _spec_geom(spec: dict) -> dict:
     """trajectory_sample kwargs for one target spec (load_extra_targets)."""
     ew, ns, cr = resolve_loop_geom(spec["traj_type"], spec.get("oval_ew_len"),
                                    spec.get("oval_ns_len"), spec.get("corner_radius"))
-    return dict(rotation_deg=spec["rotation_deg"], offset_ew=spec["offset_ew"],
+    geom = dict(rotation_deg=spec["rotation_deg"], offset_ew=spec["offset_ew"],
                 offset_ns=spec["offset_ns"], oval_ew_len=ew, oval_ns_len=ns,
                 corner_radius=cr, start_pos=spec["start_pos"], reverse=spec["reverse"])
+    if spec.get("path_points"):
+        geom.update(path_points=spec["path_points"], path_scale=spec.get("path_scale", 1.0))
+    return geom
 
 
 LEADER_PATH_DIR = "/dev/shm/leaf_sim"   # host /dev/shm = every fleet drone's /dev/shm
@@ -2846,13 +2906,17 @@ def leader_path_points(geom: dict) -> list:
     LEADER_PATH_CORNER_STEP_DEG of turn (chord error r * (1 - cos 1.25 deg) =
     0.024 % of r). HEAR_FC does not round turns that small again, so its path is
     this polyline. (The old 5 m sampling gave 2636 points for a 13 km oval.)"""
+    if geom.get("path_points"):
+        return _path_leader_points(geom)
     a = max(float(geom["oval_ew_len"]), 0.0)
     b = max(float(geom["oval_ns_len"]), 0.0)
     r = max(float(geom["corner_radius"]), 1e-3)
     perim = 2.0 * a + 2.0 * b + 2.0 * math.pi * r
     step_turn = math.radians(LEADER_PATH_CORNER_STEP_DEG)
-    # Fine scan: 1/10 of a corner step of arc (<= 1 m) finds the corner ends.
-    n = max(64, int(math.ceil(perim / min(1.0, r * step_turn / 10.0))))
+    # Fine scan: 1/10 of a corner step of arc (<= 1 m) finds the corner ends;
+    # never finer than 5 cm (a corner radius of ~0 asked for ~1e9 samples and
+    # hung start.py, which writes these files at startup).
+    n = max(64, int(math.ceil(perim / max(0.05, min(1.0, r * step_turn / 10.0)))))
     samples = [trajectory_sample(perim * i / n, **geom) for i in range(n)]
 
     def turn(i, j):
@@ -2873,8 +2937,53 @@ def leader_path_points(geom: dict) -> list:
     return [samples[i][:2] for i in keep]
 
 
+def _path_leader_points(geom: dict) -> list:
+    """leader_path_points for a "path" geometry: every straight's start and a point
+    every LEADER_PATH_CORNER_STEP_DEG along each rounded corner, in travel order
+    from s = 0 (start_pos / reverse respected), each exactly on the flown path."""
+    pts = geom["path_points"]
+    pts = pts if isinstance(pts, tuple) else normalize_path_points(pts)
+    segs, starts, perim = _path_segments(pts, float(geom.get("path_scale", 1.0)),
+                                         max(float(geom.get("corner_radius", 0.0)), 0.0))
+    step = math.radians(LEADER_PATH_CORNER_STEP_DEG)
+    keys = []
+    for sg, u0 in zip(segs, starts):
+        keys.append(u0)
+        if sg[0] == "A":
+            n = max(1, int(math.ceil((sg[6] / sg[5]) / step)))
+            keys.extend(u0 + sg[6] * k / n for k in range(1, n))
+    s0 = (float(geom.get("start_pos", 0.0)) % 1.0) * perim
+    rev = bool(geom.get("reverse", False))
+    ss = sorted(((s0 - u) if rev else (u - s0)) % perim for u in keys)
+    out = []
+    for s_ in ss:
+        e, n_, _ = trajectory_sample(s_, **geom)
+        if not out or math.hypot(e - out[-1][0], n_ - out[-1][1]) > 1e-6:
+            out.append((e, n_))
+    return out
+
+
+def write_leader_path_file(sysid: int, latlon, directory: str = LEADER_PATH_DIR,
+                           writer: str = "betaloop") -> str:
+    """Write ONE target's leader path ``<directory>/leader_path_<sysid>.txt``
+    (``sysid N``, ``closed 1``, then ``lat lon`` per line) atomically; returns
+    its path. The format write_leader_path_files and a target unit's own flyer
+    (drone_stack/target_flyer.py) share."""
+    os.makedirs(directory, exist_ok=True)
+    lines = [f"# leader path written by {writer} for target sysid {int(sysid)}",
+             f"sysid {int(sysid)}", "closed 1"]
+    lines += [f"{lat:.9f} {lon:.9f}" for lat, lon in latlon]
+    path = os.path.join(directory, f"leader_path_{int(sysid)}.txt")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    return path
+
+
 def write_leader_path_files(targets, home_lat: float, home_lon: float,
-                            directory: str = LEADER_PATH_DIR) -> list:
+                            directory: str = LEADER_PATH_DIR, keep=()) -> list:
     """Write each target's planned path for HEAR_FC's leader path prior
     (PlanarPathPredictor, config-leader_follower_planar prior_path_file, or the Controller
     Dashboard Prior Path tab's "Sim target" source):
@@ -2883,12 +2992,14 @@ def write_leader_path_files(targets, home_lat: float, home_lon: float,
     the same home as the target's GPS). ``targets`` = [(sysid, geom dict)].
     Removes this directory's other leader_path_*.txt first (a stale file would
     describe a target that no longer flies that loop). Atomic per file (rename),
-    so the FC never reads half a path. Returns the files written."""
+    so the FC never reads half a path. ``keep`` = sysids whose files someone
+    else writes (a target unit's own flyer): never removed. Returns the files
+    written."""
     import glob
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from sim_geodetic import enu_to_latlon
     os.makedirs(directory, exist_ok=True)
-    wanted = {int(sysid) for sysid, _ in targets}
+    wanted = {int(sysid) for sysid, _ in targets} | {int(k) for k in keep}
     for old in glob.glob(os.path.join(directory, "leader_path_*.txt")):
         try:
             if int(os.path.basename(old)[len("leader_path_"):-4]) not in wanted:
@@ -2897,18 +3008,8 @@ def write_leader_path_files(targets, home_lat: float, home_lon: float,
             pass
     written = []
     for sysid, geom in targets:
-        lines = [f"# leader path written by betaloop for target sysid {int(sysid)}",
-                 f"sysid {int(sysid)}", "closed 1"]
-        for e, n in leader_path_points(geom):
-            lat, lon = enu_to_latlon(home_lat, home_lon, e, n)
-            lines.append(f"{lat:.9f} {lon:.9f}")
-        path = os.path.join(directory, f"leader_path_{int(sysid)}.txt")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-        written.append(path)
+        latlon = [enu_to_latlon(home_lat, home_lon, e, n) for e, n in leader_path_points(geom)]
+        written.append(write_leader_path_file(sysid, latlon, directory))
     return written
 
 
@@ -3136,14 +3237,127 @@ def start_patrol_thread(
 # source of truth (launcher thread + world-spawn pose + the mirrored leaf-sim-ui
 # live diagram).
 
-TRAJ_TYPES = ("oval", "circle", "line")
+TRAJ_TYPES = ("oval", "circle", "line", "path")
 # Preset → (oval_ew_len, oval_ns_len, corner_radius); presets just seed the three
 # loop params, each independently overridable.
 TRAJ_PRESETS = {
     "oval":   (100.0, 60.0, 30.0),
     "circle": (0.0,   0.0,  50.0),
     "line":   (200.0, 0.0,  0.0),
+    # "path": a closed list of points (path_points); only the corner radius is
+    # used (each vertex is rounded by it, clamped to half of its shorter leg).
+    "path":   (0.0,   0.0,  10.0),
 }
+
+PATH_MIN_POINTS = 3
+PATH_MAX_POINTS = 5000
+
+
+def normalize_path_points(points):
+    """A path's points as a tuple of (east, north) float pairs (hashable, for the
+    segment cache), consecutive duplicates (< 1 mm) and a closing repeat of the
+    first point dropped. Accepts [[e, n], ...], [(e, n), ...] or [{"east_m",
+    "north_m"}, ...]. Returns None when fewer than PATH_MIN_POINTS remain."""
+    if not points:
+        return None
+    out = []
+    for p in points:
+        if isinstance(p, dict):
+            e, n = p.get("east_m", p.get("e")), p.get("north_m", p.get("n"))
+        else:
+            e, n = p[0], p[1]
+        e, n = float(e), float(n)
+        if not (math.isfinite(e) and math.isfinite(n)):
+            continue
+        if out and math.hypot(e - out[-1][0], n - out[-1][1]) < 1e-3:
+            continue
+        out.append((e, n))
+    while len(out) > 1 and math.hypot(out[-1][0] - out[0][0], out[-1][1] - out[0][1]) < 1e-3:
+        out.pop()
+    if len(out) < PATH_MIN_POINTS:
+        return None
+    if len(out) > PATH_MAX_POINTS:
+        raise ValueError(f"a path has at most {PATH_MAX_POINTS} points ({len(out)} given)")
+    return tuple(out)
+
+
+def path_centroid(points) -> tuple:
+    """Vertex centroid (e, n) — the point a path is stored about (local (0, 0))."""
+    n = len(points)
+    return (sum(p[0] for p in points) / n, sum(p[1] for p in points) / n)
+
+
+@functools.lru_cache(maxsize=64)
+def _path_segments(points: tuple, scale: float, radius: float):
+    """The closed rounded polyline through ``points`` (local frame, × ``scale``):
+    a list of segments ("L", x0, y0, heading, length) / ("A", cx, cy, h0, sign,
+    r, length), their start arc lengths and the total length. Arc length 0 = where
+    the path leaves vertex 0's corner towards vertex 1. Each vertex is rounded by
+    ``radius``, reduced so the tangent length is at most half of either leg."""
+    pts = [(x * scale, y * scale) for x, y in points]
+    n = len(pts)
+    legs = []                               # leg i: vertex i → i+1
+    for i in range(n):
+        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+        L = math.hypot(x1 - x0, y1 - y0)
+        legs.append((math.atan2(y1 - y0, x1 - x0), max(L, 1e-9)))
+    corner = []                             # vertex i: (tangent length, r, turn)
+    for i in range(n):
+        h_in, L_in = legs[i - 1]
+        h_out, L_out = legs[i]
+        turn = math.atan2(math.sin(h_out - h_in), math.cos(h_out - h_in))
+        if abs(turn) < 1e-9 or radius <= 0.0:
+            corner.append((0.0, 0.0, 0.0))
+            continue
+        half = math.tan(abs(turn) / 2.0)
+        t = min(radius * half, 0.5 * min(L_in, L_out))
+        corner.append((t, t / half, turn))
+    segs = []
+    for i in range(n):
+        j = (i + 1) % n
+        h, L = legs[i]
+        t0, t1 = corner[i][0], corner[j][0]
+        ln = L - t0 - t1
+        if ln > 1e-9:
+            segs.append(("L", pts[i][0] + t0 * math.cos(h), pts[i][1] + t0 * math.sin(h), h, ln))
+        t, r, turn = corner[j]
+        if r > 0.0:
+            sign = 1.0 if turn > 0 else -1.0
+            px, py = pts[j][0] - t * math.cos(h), pts[j][1] - t * math.sin(h)
+            cx, cy = px - sign * r * math.sin(h), py + sign * r * math.cos(h)
+            segs.append(("A", cx, cy, h, sign, r, r * abs(turn)))
+    if not segs:                            # all points on one spot (scale 0)
+        segs.append(("L", pts[0][0], pts[0][1], 0.0, 1e-9))
+    starts, acc = [], 0.0
+    for sg in segs:
+        starts.append(acc)
+        acc += sg[-1]
+    return segs, starts, acc
+
+
+def _path_local(u, segs, starts, total):
+    """(x, y, heading) at arc length ``u`` along a _path_segments path."""
+    u %= total
+    k = max(0, bisect.bisect_right(starts, u) - 1)
+    sg, d = segs[k], u - starts[k]
+    if sg[0] == "L":
+        _, x0, y0, h, _ = sg
+        return (x0 + d * math.cos(h), y0 + d * math.sin(h), h)
+    _, cx, cy, h0, sign, r, _ = sg
+    h = h0 + sign * d / r
+    return (cx + sign * r * math.sin(h), cy - sign * r * math.cos(h), h)
+
+
+def trajectory_perimeter(oval_ew_len=100.0, oval_ns_len=60.0, corner_radius=30.0,
+                         path_points=None, path_scale=1.0, **_):
+    """One lap's length (m) of a trajectory_sample geometry."""
+    if path_points:
+        pts = path_points if isinstance(path_points, tuple) else normalize_path_points(path_points)
+        return _path_segments(pts, float(path_scale), max(float(corner_radius), 0.0))[2]
+    a = max(float(oval_ew_len), 0.0)
+    b = max(float(oval_ns_len), 0.0)
+    r = max(float(corner_radius), 1e-3)
+    return 2.0 * a + 2.0 * b + 2.0 * math.pi * r
 
 
 def resolve_loop_geom(traj_type=None, oval_ew_len=None, oval_ns_len=None,
@@ -3195,14 +3409,30 @@ def _traj_local_path(s, oval_ew_len, oval_ns_len, corner_radius):
 
 def trajectory_sample(s, rotation_deg=0.0, offset_ew=0.0, offset_ns=0.0,
                       oval_ew_len=100.0, oval_ns_len=60.0, corner_radius=30.0,
-                      start_pos=0.0, reverse=False):
+                      start_pos=0.0, reverse=False, path_points=None, path_scale=1.0):
     """World-frame (x_east, y_north, yaw) of the target at arc-length ``s`` (m).
 
     The loop is rotated about its **geometric centre** (not the target start) and
     that centre is placed at (offset_ew, offset_ns) relative to the player at the
     origin. ``start_pos`` (0..1 of the perimeter) sets where the target begins;
     ``reverse`` flips the travel direction.
+
+    ``path_points`` (a "path" trajectory) replaces the oval: a closed polyline of
+    (east, north) points stored about their centroid (local (0, 0) = the centre),
+    × ``path_scale``, each vertex rounded by ``corner_radius``; the oval lengths are
+    then unused. Rotation / offset / start / reverse apply the same way.
     """
+    if path_points:
+        pts = path_points if isinstance(path_points, tuple) else normalize_path_points(path_points)
+        segs, starts, perim = _path_segments(pts, float(path_scale),
+                                             max(float(corner_radius), 0.0))
+        s0 = (float(start_pos) % 1.0) * perim
+        lx, ly, lyaw = _path_local((s0 - s) if reverse else (s0 + s), segs, starts, perim)
+        th = math.radians(rotation_deg)
+        c, sn = math.cos(th), math.sin(th)
+        return (offset_ew + lx * c - ly * sn,
+                offset_ns + lx * sn + ly * c,
+                lyaw + (math.pi if reverse else 0.0) + th)
     a = max(float(oval_ew_len), 0.0)
     b = max(float(oval_ns_len), 0.0)
     r = max(float(corner_radius), 1e-3)
@@ -3243,6 +3473,74 @@ def _euler_zyx_to_quat(roll, pitch, yaw):
             cr * cp * sy - sr * sp * cy)
 
 
+_TRAJ_BANK_TAU = 0.3            # s — attitude smoothing (curvature is a step function)
+_TRAJ_ROLL_MAX = math.radians(60.0)
+_TRAJ_PITCH_MAX = math.radians(45.0)
+_TRAJ_G = 9.80665
+
+class TrajectoryFlyer:
+    """One target's state along its loop (arc length, perturbation clock,
+    finite-difference attitude). ``geom`` = trajectory_sample kwargs.
+
+    Shared by start_trajectory_thread (every target it flies) and the target
+    unit's own flyer (drone_stack/target_flyer.py), so a target flies the same
+    path and attitude wherever it runs. ``step(dt)`` -> (x, y, z, quat)."""
+
+    def __init__(self, geom, speed_ms, target_z, perturb, lat_amp, lat_rate,
+                 vert_amp, vert_rate, phase_deg):
+        self.geom, self.speed_ms, self.target_z = geom, speed_ms, target_z
+        self.perturb = perturb
+        self.lat_amp, self.lat_rate = lat_amp, lat_rate
+        self.vert_amp, self.vert_rate = vert_amp, vert_rate
+        self.phase0 = math.radians(phase_deg)
+        self.reset()
+
+    def reset(self):
+        self.s = 0.0
+        # Perturbation state: its own clock (re-zeroed on reset, so the
+        # weave phase restarts with the lap) + the previous pose for
+        # finite-difference attitude + the smoothed roll/pitch.
+        self.pt = 0.0
+        self.prev = None        # position jumps — a FD across it would spike
+        self.roll_f = self.pitch_f = 0.0
+
+    def step(self, dt):
+        self.s += self.speed_ms * dt
+        x, y, yaw = trajectory_sample(self.s, **self.geom)
+        z = self.target_z
+        if not self.perturb:
+            return x, y, z, (math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0))
+        self.pt += dt
+        lat = self.lat_amp * math.sin(2.0 * math.pi * self.lat_rate * self.pt)
+        vert = self.vert_amp * math.sin(
+            2.0 * math.pi * self.vert_rate * self.pt + self.phase0)
+        # lat > 0 = left of travel: left-perpendicular of the track
+        # heading is (-sin ψ, +cos ψ).
+        x += -lat * math.sin(yaw)
+        y += lat * math.cos(yaw)
+        z += vert
+        yaw_eff = yaw
+        if self.prev is not None and dt > 1e-4:
+            vx = (x - self.prev[0]) / dt
+            vy = (y - self.prev[1]) / dt
+            vz = (z - self.prev[2]) / dt
+            vh = math.hypot(vx, vy)
+            if vh > 0.5:
+                yaw_eff = math.atan2(vy, vx)
+            dpsi = (yaw_eff - self.prev[3] + math.pi) % (2.0 * math.pi) - math.pi
+            # Gazebo RPY signs: +pitch = nose DOWN, +roll = left wing
+            # up = bank right; a left turn (ψ̇ > 0) banks left → both
+            # get a minus sign.
+            roll_raw = -math.atan2(vh * (dpsi / dt), _TRAJ_G)
+            pitch_raw = -math.atan2(vz, max(vh, 1.0))
+            k = dt / (_TRAJ_BANK_TAU + dt)
+            self.roll_f += k * (max(-_TRAJ_ROLL_MAX, min(_TRAJ_ROLL_MAX, roll_raw)) - self.roll_f)
+            self.pitch_f += k * (max(-_TRAJ_PITCH_MAX, min(_TRAJ_PITCH_MAX, pitch_raw))
+                                 - self.pitch_f)
+        self.prev = (x, y, z, yaw_eff)
+        return x, y, z, _euler_zyx_to_quat(self.roll_f, self.pitch_f, yaw_eff)
+
+
 def start_trajectory_thread(
     stop_event: threading.Event,
     traj_type: str = "oval",
@@ -3256,6 +3554,8 @@ def start_trajectory_thread(
     corner_radius: float | None = None,
     start_pos: float = 0.0,
     reverse: bool = False,
+    path_points=None,
+    path_scale: float = 1.0,
     perturb: bool = False,
     perturb_lat_amp: float = 10.0,
     perturb_lat_rate: float = 0.1,
@@ -3294,69 +3594,11 @@ def start_trajectory_thread(
     geom = dict(rotation_deg=rotation_deg, offset_ew=offset_ew, offset_ns=offset_ns,
                 oval_ew_len=_ew, oval_ns_len=_ns, corner_radius=_cr,
                 start_pos=start_pos, reverse=reverse)
-
-    _BANK_TAU = 0.3            # s — attitude smoothing (curvature is a step function)
-    _ROLL_MAX = math.radians(60.0)
-    _PITCH_MAX = math.radians(45.0)
-    _G = 9.80665
-
-    class _Flyer:
-        """One target's state along its loop (arc length, perturbation clock,
-        finite-difference attitude)."""
-
-        def __init__(self, geom, speed_ms, target_z, perturb, lat_amp, lat_rate,
-                     vert_amp, vert_rate, phase_deg):
-            self.geom, self.speed_ms, self.target_z = geom, speed_ms, target_z
-            self.perturb = perturb
-            self.lat_amp, self.lat_rate = lat_amp, lat_rate
-            self.vert_amp, self.vert_rate = vert_amp, vert_rate
-            self.phase0 = math.radians(phase_deg)
-            self.reset()
-
-        def reset(self):
-            self.s = 0.0
-            # Perturbation state: its own clock (re-zeroed on reset, so the
-            # weave phase restarts with the lap) + the previous pose for
-            # finite-difference attitude + the smoothed roll/pitch.
-            self.pt = 0.0
-            self.prev = None        # position jumps — a FD across it would spike
-            self.roll_f = self.pitch_f = 0.0
-
-        def step(self, dt):
-            self.s += self.speed_ms * dt
-            x, y, yaw = trajectory_sample(self.s, **self.geom)
-            z = self.target_z
-            if not self.perturb:
-                return x, y, z, (math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0))
-            self.pt += dt
-            lat = self.lat_amp * math.sin(2.0 * math.pi * self.lat_rate * self.pt)
-            vert = self.vert_amp * math.sin(
-                2.0 * math.pi * self.vert_rate * self.pt + self.phase0)
-            # lat > 0 = left of travel: left-perpendicular of the track
-            # heading is (-sin ψ, +cos ψ).
-            x += -lat * math.sin(yaw)
-            y += lat * math.cos(yaw)
-            z += vert
-            yaw_eff = yaw
-            if self.prev is not None and dt > 1e-4:
-                vx = (x - self.prev[0]) / dt
-                vy = (y - self.prev[1]) / dt
-                vz = (z - self.prev[2]) / dt
-                vh = math.hypot(vx, vy)
-                if vh > 0.5:
-                    yaw_eff = math.atan2(vy, vx)
-                dpsi = (yaw_eff - self.prev[3] + math.pi) % (2.0 * math.pi) - math.pi
-                # Gazebo RPY signs: +pitch = nose DOWN, +roll = left wing
-                # up = bank right; a left turn (ψ̇ > 0) banks left → both
-                # get a minus sign.
-                roll_raw = -math.atan2(vh * (dpsi / dt), _G)
-                pitch_raw = -math.atan2(vz, max(vh, 1.0))
-                k = dt / (_BANK_TAU + dt)
-                self.roll_f += k * (max(-_ROLL_MAX, min(_ROLL_MAX, roll_raw)) - self.roll_f)
-                self.pitch_f += k * (max(-_PITCH_MAX, min(_PITCH_MAX, pitch_raw))
-                                     - self.pitch_f)
-            self.prev = (x, y, z, yaw_eff)
-            return x, y, z, _euler_zyx_to_quat(self.roll_f, self.pitch_f, yaw_eff)
+    if traj_type == "path":
+        pts = normalize_path_points(path_points)
+        if pts is None:
+            raise ValueError(f"a path trajectory needs at least {PATH_MIN_POINTS} points")
+        geom.update(path_points=pts, path_scale=float(path_scale))
 
     def _traj_loop():
         interval = 1.0 / 60
@@ -3367,11 +3609,11 @@ def start_trajectory_thread(
         t0 = time.monotonic()
         t_prev = t0
         # (flyer, own pose address, target index); index 1 = the classic target.
-        flyers = [(_Flyer(geom, speed_ms, target_z, perturb, perturb_lat_amp,
+        flyers = [(TrajectoryFlyer(geom, speed_ms, target_z, perturb, perturb_lat_amp,
                           perturb_lat_rate, perturb_vert_amp, perturb_vert_rate,
                           perturb_phase_deg), ("127.0.0.1", udp_port), 1)]
         for t in extra_targets:
-            flyers.append((_Flyer(_spec_geom(t), t["speed_ms"], t["target_z"], t["perturb"],
+            flyers.append((TrajectoryFlyer(_spec_geom(t), t["speed_ms"], t["target_z"], t["perturb"],
                                   t["perturb_lat_amp"], t["perturb_lat_rate"],
                                   t["perturb_vert_amp"], t["perturb_vert_rate"],
                                   t["perturb_phase_deg"]),

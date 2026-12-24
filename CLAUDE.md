@@ -1,5 +1,45 @@
 # CLAUDE.md — Agent Handover (`betaloop/`)
 
+## Session Addendum (2026-12-23b) — `--target-units` (targets flown by their own containers)
+
+- start.py / start_px4.py `--target-units UNITS.json` ([{id, index, ip}], index 1..N):
+  `common.load_target_units(path, extra_specs)` → `args.target_unit_list` and the extra
+  specs cut / padded to N − 1 (`parse_extra_targets`, which `load_extra_targets` now
+  wraps), so N Gazebo models spawn; NO trajectory thread and no leader-path files (the
+  units' flyers write them). start.py's fleet fanout listens on 0.0.0.0:9018 when units
+  are present (their ground truth arrives from simnet).
+- `TrajectoryFlyer` is module-level (the thread's per-target flyer; packets
+  byte-identical) and `write_leader_path_file` writes one file — both used by
+  drone_stack/target_flyer.py. `write_leader_path_files(..., keep=())`.
+- Parsers verified with a 3-unit file; not yet run in Gazebo.
+
+## Session Addendum (2026-12-23) — `path` trajectory type (closed point path)
+
+- `TRAJ_TYPES` += `path`: a closed polyline `path_points` ((e, n) about its centre)
+  × `path_scale`, rotated by `rotation_deg` about the centre, placed at
+  `offset_ew/ns`; every vertex filleted by `corner_radius` (tangent clamped to half
+  the shorter leg). Arc length 0 = the exit of vertex 0's fillet toward vertex 1;
+  `start_pos` / `reverse` as for the oval. `_path_segments` (lru_cached on the
+  points tuple) + `_path_local`; `trajectory_sample` / `trajectory_perimeter` /
+  `leader_path_points` / spawn pose / the flight thread all take
+  `path_points=` + `path_scale=` — one definition, as before. Helpers:
+  `normalize_path_points` (≥ 3 points, drops duplicates + the closing repeat),
+  `load_path_file` (`{"points": [...]}` or a bare list).
+- start.py / start_px4.py: `--traj-type path --traj-path-file PATH.json
+  [--traj-path-scale K]` (the file is required for path); targets 2..N carry
+  `traj_path_points` / `traj_path_scale` in the `--extra-targets` JSON.
+- The oval / circle / line are untouched: `trajectory_sample` and
+  `leader_path_points` equal the previous commit exactly over 300 / 100 random
+  geometries. The 4-corner rectangle `(±(a/2 + r), ±(b/2 + r))` with fillet r
+  flies EXACTLY the oval (1e-12 m) — what SimControl's "Shape → points" uses.
+- **FIX (pre-existing): `leader_path_points` hung on an oval with corner radius ~0**
+  (its fine scan step r·2.5°/10 → ~1e9 samples; start.py writes these files at
+  startup). The step is now floored at 5 cm: r = 0 → 4 points in 0.1 s; every
+  loop with r ≥ 12 m gives the identical file as before.
+- Verified: square perimeter = 4·80 + 2π·10 exactly, no position / heading
+  jump; both parsers + spawn pose; the thread on the wire in `unshare -rn`
+  (20.000 m/s, first packet = s 0).
+
 ## Session Addendum (2026-11-04) — `--gimbal` (simulated camera gimbal)
 
 - start.py: `--gimbal/--no-gimbal`, `--gimbal-link` (default

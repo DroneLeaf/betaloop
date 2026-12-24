@@ -100,6 +100,8 @@ from common import (
     RIG_POSE_PORT,
     RIG_HEADING_PORT,
     load_extra_targets,
+    load_target_units,
+    load_path_file,
     resolve_loop_geom,
     _spec_geom,
     write_leader_path_files,
@@ -308,6 +310,8 @@ def _render_all_templates(drone, world_name, args):
         corner_radius=getattr(args, "corner_radius", None),
         traj_start_pos=getattr(args, "traj_start_pos", None),
         traj_reverse=getattr(args, "traj_reverse", False),
+        traj_path_points=getattr(args, "traj_path_points", None),
+        traj_path_scale=getattr(args, "traj_path_scale", None),
         extra_targets=getattr(args, "extra_target_specs", []),
         player_heading_deg=getattr(args, "player_heading_deg", None),
         pilot_heading_deg=getattr(args, "pilot_heading_deg", None),
@@ -1074,6 +1078,13 @@ def parse_args():
                           "pilot_target.py --initial-heading-deg (default: 0)")
     wld.add_argument("--traj-start-pos", type=float, default=None,
                      help="Target start position along the loop, 0..1 of the perimeter (default: 0)")
+    wld.add_argument("--traj-path-file", default=None, metavar="PATH.json",
+                     help="--traj-type path: the closed path's points, JSON "
+                          "{\"points\": [[east, north], ...]} (or a bare list) in metres "
+                          "about the path's centre; --traj-offset-ew/-ns place that centre, "
+                          "--traj-rotation-deg turns it, --corner-radius rounds each vertex")
+    wld.add_argument("--traj-path-scale", type=float, default=None,
+                     help="--traj-type path: scale factor on the path's points (default: 1)")
     wld.add_argument("--traj-reverse", action="store_true",
                      help="Reverse the target's travel direction along the loop")
     wld.add_argument("--extra-targets", default=None, metavar="TARGETS.json",
@@ -1083,6 +1094,12 @@ def parse_args():
                           "oval_ew_len, oval_ns_len, corner_radius, traj_start_pos, "
                           "traj_reverse, target_speed [km/h], target_altitude [m], "
                           "traj_perturb*). Same airframe as target 1.")
+    wld.add_argument("--target-units", default=None, metavar="UNITS.json",
+                     help="moving_target: the targets are target UNITS (drone_stack "
+                          "target-<id> containers, `drone_ctl.py targets spec`): JSON list "
+                          "[{id, index, ip}]. Each flies its own DB mission and sends its "
+                          "pose + ground truth itself; this launcher only renders their "
+                          "models (target 1 + moving_target_<k>) and flies none of them.")
     wld.add_argument("--traj-perturb", action="store_true",
                      help="Add sinusoidal perturbations about the nominal trajectory: a "
                           "lateral weave + an altitude oscillation, with a flown attitude "
@@ -1235,6 +1252,25 @@ def parse_args():
     args.extra_target_specs = (load_extra_targets(args.extra_targets)
                                if args.extra_targets and _entry.get("trajectory_drive")
                                else [])
+    # Target units (drone_stack target-<id>): every target of the world is
+    # flown by its own unit — the world gets exactly their models, nothing
+    # here flies them (no trajectory thread, no leader path files).
+    args.target_unit_list = []
+    if getattr(args, "target_units", None) and _entry.get("trajectory_drive"):
+        try:
+            args.target_unit_list, args.extra_target_specs = load_target_units(
+                args.target_units, args.extra_target_specs)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"--target-units: {exc}")
+    # Target 1 as a "path" trajectory: its points from --traj-path-file.
+    args.traj_path_points = None
+    if getattr(args, "traj_type", None) == "path" and _entry.get("trajectory_drive"):
+        if not args.traj_path_file:
+            parser.error("--traj-type path needs --traj-path-file")
+        try:
+            args.traj_path_points = load_path_file(args.traj_path_file)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--traj-path-file: {exc}")
 
     # shake_test: place the look-at balloon close and near drone height by
     # default (it's just something to look at while the drone shakes).
@@ -1363,7 +1399,10 @@ def main():
             # the fanout itself holds 127.0.0.1:TARGET_MIRROR_PORT.
             h, _, p = hp.rpartition(":")
             mirror.append((h or "127.0.0.1", int(p)))
-        start_udp_fanout(fanout_stop, TARGET_MIRROR_PORT, mirror)
+        # Target units send their ground truth from their own IPs to the world
+        # side (<prefix>.254): the fanout then listens on every address.
+        start_udp_fanout(fanout_stop, TARGET_MIRROR_PORT, mirror,
+                         **({"listen_host": "0.0.0.0"} if args.target_unit_list else {}))
         # Moving / weaving / rocking launcher rigs (a `course` in the fleet
         # file): one thread flies them all — pedestal pose → Gazebo, rig pose →
         # each carried drone's bf_sim_bridge, live heading → the rig's
@@ -1680,7 +1719,8 @@ def main():
     # ── 6b. Parametric trajectory drive thread (moving_target world) ──
     traj_thread = None
     traj_stop = threading.Event()
-    if world_entry.get("trajectory_drive") and world_entry.get("target_model"):
+    if (world_entry.get("trajectory_drive") and world_entry.get("target_model")
+            and not args.target_unit_list):
         speed_ms = (args.target_speed if args.target_speed is not None else 18.0) / 3.6
         traj_thread = start_trajectory_thread(
             traj_stop,
@@ -1695,6 +1735,8 @@ def main():
             corner_radius=args.corner_radius,
             start_pos=args.traj_start_pos if args.traj_start_pos is not None else 0.0,
             reverse=getattr(args, "traj_reverse", False),
+            path_points=getattr(args, "traj_path_points", None),
+            path_scale=args.traj_path_scale if args.traj_path_scale is not None else 1.0,
             perturb=getattr(args, "traj_perturb", False),
             perturb_lat_amp=getattr(args, "traj_perturb_lat_amp", 10.0),
             perturb_lat_rate=getattr(args, "traj_perturb_lat_rate", 0.1),
@@ -1719,6 +1761,9 @@ def main():
                 offset_ns=args.traj_offset_ns or 0.0,
                 start_pos=args.traj_start_pos or 0.0,
                 reverse=bool(getattr(args, "traj_reverse", False)))
+            if getattr(args, "traj_path_points", None):
+                main_geom.update(path_points=args.traj_path_points,
+                                 path_scale=args.traj_path_scale or 1.0)
             geoms = [main_geom] + [_spec_geom(sp) for sp in getattr(args, "extra_target_specs", [])]
             path_files = write_leader_path_files(
                 list(zip(sysids, geoms)),
