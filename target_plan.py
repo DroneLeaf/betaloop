@@ -22,8 +22,8 @@ below mirror) into a PLAN:
 `db` = what a real target's DB holds that the SimControl card sets: its
 MAVLink identity and output (config-racer_target_gps_service: sysid = id,
 compid 1, send rate, destinations) and, for a waypoints target, its GPS
-mission (config-gps_guidance: waypoints, REPEAT_MISSION, desired speed) and
-speed limits (config-px4_plane_guidance). The card is the truth: it overwrites
+mission (config-gps_guidance: waypoints, REPEAT_MISSION, desired speed — the
+speed it flies, exactly). The card is the truth: it overwrites
 those keys at every Initialize; everything else in the unit's DB (guidance
 gains, …) stays the DB's.
 
@@ -65,12 +65,10 @@ TARGET_IDS = range(101, 131)              # drone_ctl.TARGET_IDS
 DEFAULT_DB_PROFILE = "sitl-px4_plane"
 DEFAULT_HOME = (24.1833703, 55.8765762, 0.0)
 # A waypoints target's card defaults: a 400 x 240 m rectangle at 50 m, flown
-# at the sitl-px4_plane desired speed (15 m/s) within its limits (10–25 m/s).
+# at the sitl-px4_plane desired speed (15 m/s).
 DEFAULT_WAYPOINTS = [[-200.0, -120.0, 50.0], [200.0, -120.0, 50.0],
                      [200.0, 120.0, 50.0], [-200.0, 120.0, 50.0]]
 DEFAULT_SPEED_MPS = 15.0
-DEFAULT_SPEED_MIN_MPS = 10.0
-DEFAULT_SPEED_MAX_MPS = 25.0
 MISSION_END = "REPEAT_MISSION"            # a target flies its loop forever
 # Every target's MAVLink output (config-racer_target_gps_service).
 DEFAULT_GPS_RATE_HZ = 10.0
@@ -173,24 +171,9 @@ def polygon_pose(wps, frac: float) -> tuple[float, float, float, float]:
     return a[0], a[1], a[2], 0.0
 
 
-def speed_limits(values: dict) -> tuple[float, float]:
-    """(min, max) m/s of the waypoints targets (config-px4_plane_guidance)."""
-    lo = _num(values, "target_speed_min_mps", DEFAULT_SPEED_MIN_MPS)
-    hi = _num(values, "target_speed_max_mps", DEFAULT_SPEED_MAX_MPS)
-    if not (0.0 < lo <= hi):
-        raise ValueError(f"target speed limits {lo:g}..{hi:g} m/s: need 0 < min <= max")
-    return lo, hi
-
-
-def flown_speed_mps(t: dict, values: dict) -> float:
-    """The speed a waypoints target flies (HEAR clamps the desired speed to
-    the limits — FixedWingThrottleControl)."""
-    lo, hi = speed_limits(values)
-    return min(hi, max(lo, _num(t, "target_speed_mps", DEFAULT_SPEED_MPS)))
-
-
 def mission_db(t: dict, values: dict, home) -> dict:
-    """A waypoints target's DB keys (config-gps_guidance + config-px4_plane_guidance)."""
+    """A waypoints target's DB keys (config-gps_guidance): its mission and the
+    speed it flies it at (exactly: no clamp)."""
     lat0, lon0, alt0 = (float(v) for v in home)
     wps = []
     for e, n, alt in waypoints_of(t):
@@ -200,16 +183,11 @@ def mission_db(t: dict, values: dict, home) -> dict:
     speed = _num(t, "target_speed_mps", DEFAULT_SPEED_MPS)
     if not speed > 0.0:
         raise ValueError(f"target speed {speed:g} m/s: must be > 0")
-    lo, hi = speed_limits(values)
     return {
         "config-gps_guidance": {
             "gps_guidance_waypoint_predefined": wps,
             "gps_guidance_mission_end_behaviour": MISSION_END,
             "executing_home_desired_speed_mps": round(speed, 4),
-        },
-        "config-px4_plane_guidance": {
-            "speed_setpoint_min_m_s": round(lo, 4),
-            "speed_setpoint_max_m_s": round(hi, 4),
         },
     }
 
@@ -400,10 +378,6 @@ _FLOAT_FLAGS = [
     ("--target-distance-x", "target_distance_x", "target position / centre east (m)"),
     ("--target-distance-y", "target_distance_y", "target position / centre north (m)"),
     ("--target-altitude", "target_altitude", "target altitude above the home ground (m)"),
-    ("--target-speed-min-mps", "target_speed_min_mps",
-     "moving_target: slowest a target flies (config-px4_plane_guidance)"),
-    ("--target-speed-max-mps", "target_speed_max_mps",
-     "moving_target: fastest a target flies (config-px4_plane_guidance)"),
     ("--target-gps-rate-hz", "target_gps_rate_hz", "every target: MAVLink send rate (Hz)"),
     ("--target-pose-rate-hz", "target_pose_rate_hz",
      "every target: motion step + Gazebo pose / ground-truth rate (Hz, default 60)"),
